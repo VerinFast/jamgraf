@@ -270,8 +270,16 @@ are load-bearing:
   our bearer token. Only POSTs under `/kahala` get the middleware's same-origin
   check, so a GET would let any web page aim the token at a host it names —
   the request is the damage, whether or not CORS hides the reply.
+* **Same-origin says who may ask, not where the token goes.** The pane looks a
+  list up as an address is typed, so an address that isn't `kahala.known_base`
+  (the default, or one some local wiki is already linked to) gets **no request**:
+  the answer is `confirm: true`, and the pane shows a button naming that host.
+  Only that click sends `confirm=1`. Without it, a pasted or mistyped address
+  would receive the token on a `change` event before anybody pressed Link.
 * **Names arrive as data.** The pane builds the list with `textContent`, and a
-  slug that `_bad_remote` would refuse is dropped rather than offered.
+  slug that `_bad_remote` would refuse is dropped rather than offered. Only the
+  newest lookup may draw, so a slow answer from an address typed earlier can't
+  replace the list for the one typed since.
 
 Choosing *which* workspace (for an account in several) is not done here: the
 server picks with `X-Kahala-Workspace`, honoured only when the caller's own

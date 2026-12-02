@@ -417,7 +417,9 @@ two in parity (same substance, different voice) whenever you change either.
     following their 301 — and widening that table is a security decision, as
     with `calendarfeed.ALLOWED_HOSTS`. For the same reason the remote-wiki
     picker (`POST /kahala/remote-wikis`) is a POST: its address is the caller's,
-    and only POSTs get the same-origin check. A link that asked to **create**
+    and only POSTs get the same-origin check — which limits who may ask, not
+    where the token goes, so an address that isn't `kahala.known_base` gets no
+    request until the person presses a button naming that host. A link that asked to **create**
     the remote wiki is recorded only once the server says it exists. And the
     default issuer changed (`delegate.verinfast.com/kc`): a token stored under
     the old default is **moved, never written back**, and sign-out deletes under

@@ -41,6 +41,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+import threading
 import time
 from urllib.parse import urlencode, urlparse
 
@@ -153,10 +154,11 @@ def sign_out() -> bool:
     sign-out that undoes itself is the bug rule 13 names for the Keychain
     service rename.
     """
-    _access.pop(issuer(), None)
-    gone = secretstore.delete_secret(_account())
-    for acct in _retired_accounts():
-        gone = secretstore.delete_secret(acct) or gone
+    with _move_lock:     # a move in flight must not write back what we delete
+        _access.pop(issuer(), None)
+        gone = secretstore.delete_secret(_account())
+        for acct in _retired_accounts():
+            gone = secretstore.delete_secret(acct) or gone
     return gone
 
 
@@ -322,6 +324,12 @@ def _retired_accounts() -> list[str]:
             if old.rstrip("/") != issuer()]
 
 
+# Held across reading a retired entry and writing it under the new account, and
+# across sign-out: without it a sign-out landing between the read and the write
+# would be undone by the write, and the person would be signed in again.
+_move_lock = threading.Lock()
+
+
 def _stored_refresh() -> str | None:
     """The refresh token for the current issuer, moving a retired one across.
 
@@ -331,15 +339,19 @@ def _stored_refresh() -> str | None:
     would any other rejected token, and the pane offers a fresh sign-in.
     """
     held = secretstore.get_secret(_account())
-    if held:
-        return held
-    for acct in _retired_accounts():
-        old = secretstore.get_secret(acct)
-        if not old:
-            continue
-        if secretstore.set_secret(_account(), old):
-            secretstore.delete_secret(acct)
-        return old
+    if held or not _retired_accounts():
+        return held or None
+    with _move_lock:
+        held = secretstore.get_secret(_account())
+        if held:
+            return held
+        for acct in _retired_accounts():
+            old = secretstore.get_secret(acct)
+            if not old:
+                continue
+            if secretstore.set_secret(_account(), old):
+                secretstore.delete_secret(acct)
+            return old
     return None
 
 

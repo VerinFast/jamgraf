@@ -17,6 +17,7 @@ What these pin, each written to fail if its guard is removed:
 from __future__ import annotations
 
 import json
+import re
 
 import httpx
 import pytest
@@ -97,6 +98,31 @@ def test_creating_one_that_exists_says_so_and_links(wiki, http, monkeypatch):
     out = kahala.link("main", BASE, "main", create=True)
     assert out["ok"] and not out["created"]
     assert "already" in out["note"]
+    lk = wikis.get_link("main")
+    assert lk and (lk["base_url"], lk["remote"]) == (BASE, "main"), \
+        "an existing remote wiki was reported linked and never recorded"
+
+
+def test_a_local_wiki_gone_mid_create_is_not_reported_linked(wiki, http,
+                                                             monkeypatch):
+    _signed_in(monkeypatch)
+    http(_put_handler(201, {"wiki": "main", "created": True}, []))
+    monkeypatch.setattr(wikis, "set_link", lambda *a: False)
+    out = kahala.link("main", BASE, "main", create=True)
+    assert not out["ok"], "a link that was never stored was reported as made"
+    assert "still there" in out["error"], "the created remote wiki went unmentioned"
+
+
+@pytest.mark.parametrize("bad", ["https://[::1", "https://jamgraf.example:99999",
+                                 "https://jamgraf.example:x"])
+def test_a_malformed_address_is_refused_not_a_crash(wiki, http, monkeypatch, bad):
+    _signed_in(monkeypatch)
+    seen = http(lambda r: httpx.Response(200, json={}))
+    assert kahala.canonical_base(bad) == bad
+    for out in (kahala.link("main", bad, "main"),
+                kahala.remote_wikis(bad, confirmed=True)):
+        assert not out["ok"] and "https" in out["error"]
+    assert not seen
 
 
 def test_the_server_named_slug_is_what_gets_linked(wiki, http, monkeypatch):
@@ -148,8 +174,12 @@ def test_create_remote_uses_the_existing_link(wiki, http, monkeypatch):
     assert sent[0][0] == f"{BASE}/api/interchange/wikis/remote-wiki"
 
 
-def test_create_remote_refuses_an_unlinked_wiki(wiki):
-    assert not kahala.create_remote("main")["ok"]
+def test_create_remote_refuses_an_unlinked_wiki(wiki, http, monkeypatch):
+    _signed_in(monkeypatch)                # so "signed out" can't stand in for it
+    seen = http(lambda r: httpx.Response(201, json={"wiki": "main"}))
+    out = kahala.create_remote("main")
+    assert not out["ok"] and "isn't linked" in out["error"], out["error"]
+    assert not seen, "an unlinked wiki reached the server anyway"
 
 
 def test_a_redirect_on_create_is_reported_not_followed(wiki, http, monkeypatch):
@@ -191,16 +221,39 @@ def test_the_picker_lists_what_the_account_can_see(wiki, http, monkeypatch):
 def test_the_picker_refuses_http_and_signed_out_before_any_request(wiki, http,
                                                                    monkeypatch):
     seen = http(lambda r: httpx.Response(200, json={"wikis": []}))
-    assert not kahala.remote_wikis(BASE)["ok"]          # signed out
+    out = kahala.remote_wikis(BASE, confirmed=True)       # signed out
+    assert not out["ok"] and not out.get("confirm")
     _signed_in(monkeypatch)
-    assert not kahala.remote_wikis("http://jamgraf.example")["ok"]
+    assert not kahala.remote_wikis("http://jamgraf.example", confirmed=True)["ok"]
     assert not seen
+
+
+def test_the_picker_asks_before_sending_the_token_somewhere_new(wiki, http,
+                                                               monkeypatch):
+    """Same-origin limits who may ask, not where the token goes (review, #120).
+
+    The pane looks a list up as an address is typed, so an address nothing is
+    linked to gets no request until the person presses a button naming it."""
+    _signed_in(monkeypatch)
+    seen = http(lambda r: httpx.Response(200, json={"wikis": []}))
+    out = kahala.remote_wikis("https://typed.example")
+    assert out["confirm"] and not out["ok"]
+    assert "sends your sign-in token" in out["error"]
+    assert not seen, "the token went to a merely typed address"
+
+    assert kahala.remote_wikis("https://typed.example", confirmed=True)["ok"]
+    assert len(seen) == 1
+    # Known addresses need no confirmation: the default, and any linked one.
+    assert kahala.known_base(kahala.DEFAULT_BASE_URL)
+    assert kahala.known_base("https://kahala.verinfast.com")   # its old name
+    wikis.set_link("beaconlight", "https://typed.example", "beacon")
+    assert kahala.known_base("https://typed.example/")
 
 
 def test_an_older_server_without_the_list_says_so(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     http(lambda r: httpx.Response(404, json={"detail": "Not Found"}))
-    out = kahala.remote_wikis(BASE)
+    out = kahala.remote_wikis(BASE, confirmed=True)
     assert not out["ok"] and "Type the wiki's name" in out["error"]
 
 
@@ -211,7 +264,7 @@ def test_the_picker_route_is_a_post(wiki, monkeypatch):
 
     called = []
     monkeypatch.setattr(kahala, "remote_wikis",
-                        lambda base: called.append(base) or {"ok": True})
+                        lambda base, **kw: called.append((base, kw)) or {"ok": True})
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         got = client.get("/kahala/remote-wikis",
                          params={"base_url": "https://evil.example"})
@@ -221,6 +274,10 @@ def test_the_picker_route_is_a_post(wiki, monkeypatch):
                             headers={"origin": "https://evil.example"})
         assert cross.status_code == 403 and not called, \
             "a cross-site page could aim the token at its own host"
+        client.post("/kahala/remote-wikis", data={"base_url": BASE})
+        client.post("/kahala/remote-wikis", data={"base_url": BASE, "confirm": "1"})
+    assert [kw["confirmed"] for _, kw in called] == [False, True], \
+        "the pane's confirmation never reaches the check"
 
 
 # --- the pane ----------------------------------------------------------------
@@ -243,25 +300,48 @@ def test_the_pane_lets_you_pick_which_local_wiki(wiki, monkeypatch):
     assert 'id="kahala-which"' in html
     assert '<option value="startupos" selected' in html
     assert '<option value="main" ' in html
+    assert re.search(r'<select name="wiki"\s+onchange="this\.form\.submit\(\)"',
+                     html), "picking another wiki would leave the pane where it is"
 
 
 def test_the_pane_defaults_the_address_and_offers_create(wiki, monkeypatch):
     html = _pane(monkeypatch)
     assert f'value="{kahala.DEFAULT_BASE_URL}"' in html
-    assert 'name="create"' in html
+    [box] = re.findall(r'<input type="checkbox" name="create"[^>]*>', html)
+    assert "disabled" not in box, "signed in, and the create option is unusable"
     assert "kahala.example.com" not in html, "the old placeholder is back"
 
 
 def test_the_picker_runs_only_when_signed_in(wiki, monkeypatch):
-    assert "/kahala/remote-wikis" in _pane(monkeypatch, signed_in=True)
+    """No browser here, so this pins the markup the script needs: the endpoint,
+    the call that starts it on load, and the box it starts from."""
+    signed_in = _pane(monkeypatch, signed_in=True)
+    assert "/kahala/remote-wikis" in signed_in
+    assert "load(box.getAttribute('data-base'));" in signed_in, \
+        "the picker is defined but never started"
+    assert 'id="kahala-remote" data-base="' in signed_in
     assert "/kahala/remote-wikis" not in _pane(monkeypatch, signed_in=False)
 
 
-def test_create_it_there_goes_away_once_something_has_moved(wiki, monkeypatch):
+def test_create_it_there_stays_after_a_sync(wiki, monkeypatch):
+    """A wiki deleted there after a sync is exactly when a push 404 says to
+    press it."""
     wikis.set_link("main", BASE, "main")
     assert 'action="/kahala/create"' in _pane(monkeypatch)
     wikis.record_sync("main", "pull")
-    assert 'action="/kahala/create"' not in _pane(monkeypatch)
+    assert 'action="/kahala/create"' in _pane(monkeypatch)
+
+
+def test_the_clone_form_uses_the_address_the_list_came_from(wiki, monkeypatch):
+    # The form's default address comes from the first linked wiki (main); the
+    # list comes from the wiki being shown (beaconlight). They must agree.
+    wikis.set_link("main", "https://first.example", "main")
+    wikis.set_link("beaconlight", "https://second.example", "beacon")
+    html = _pane(monkeypatch, wiki_slug="beaconlight")
+    assert 'data-base="https://second.example"' in html
+    clone = html[html.index('action="/kahala/clone"'):]
+    assert 'value="https://second.example"' in clone[:600], \
+        "a slug listed from one server would be cloned from another"
 
 
 # --- the issuer (#114) ---------------------------------------------------------
@@ -311,6 +391,36 @@ def test_sign_out_removes_the_old_entry_too(monkeypatch, _no_real_keychain):
     kahalaauth.sign_out()
     assert not kahalaauth.signed_in()
     assert _OLD not in _no_real_keychain
+
+
+def test_a_sign_out_during_the_move_is_not_undone_by_it(monkeypatch,
+                                                         _no_real_keychain):
+    """The move reads the old entry, then writes the new one. A sign-out landing
+    between the two used to be overwritten by that write (review, #120)."""
+    import threading
+
+    from jamgraf import secretstore
+
+    _config(monkeypatch)
+    vault = _no_real_keychain
+    vault[_OLD] = "refresh-from-before"
+    blocked = []
+
+    def slow_set(acct, secret):
+        t = threading.Thread(target=kahalaauth.sign_out)
+        t.start()
+        t.join(timeout=0.3)
+        blocked.append(t.is_alive())     # sign-out must wait for the move
+        vault[acct] = secret
+        slow_set.thread = t
+        return True
+
+    monkeypatch.setattr(secretstore, "set_secret", slow_set)
+    kahalaauth.signed_in()
+    slow_set.thread.join(timeout=5)
+    assert blocked == [True], "sign-out ran in the middle of the move"
+    assert _NEW not in vault and _OLD not in vault, \
+        "the move wrote the token back after sign-out deleted it"
 
 
 def test_a_chosen_issuer_never_borrows_another_realms_token(monkeypatch,

@@ -934,12 +934,12 @@ def kahala_create(wiki: str = Form(...)):
 
 
 @app.post("/kahala/remote-wikis")
-def kahala_remote_wikis(base_url: str = Form(...)):
+def kahala_remote_wikis(base_url: str = Form(...), confirm: str = Form("")):
     """The picker's list (#117). POST, not GET, on purpose: the address is the
     caller's and the request carries our bearer token, and only POSTs under
     /kahala get the middleware's same-origin check -- a GET would let any web
     page point the token at a host of its choosing."""
-    return JSONResponse(kahala.remote_wikis(base_url))
+    return JSONResponse(kahala.remote_wikis(base_url, confirmed=bool(confirm)))
 
 
 @app.post("/kahala/unlink")

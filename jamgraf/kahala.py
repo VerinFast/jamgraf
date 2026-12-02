@@ -87,11 +87,18 @@ def canonical_base(base_url: str) -> str:
 
     Exact host match only, and only for https: a legacy name on another scheme
     or port is left alone and gets whatever refusal it would have got anyway.
+    So does an address too malformed to parse (an unclosed ``[``, a port that
+    isn't a number): ``urlsplit`` raises on those, and a raise here was a 500
+    where the person should have read that the address is wrong.
     """
     base_url = (base_url or "").strip().rstrip("/")
-    parts = urlsplit(base_url)
+    try:
+        parts = urlsplit(base_url)
+        port = parts.port
+    except ValueError:
+        return base_url
     new = LEGACY_HOSTS.get((parts.hostname or "").lower())
-    if parts.scheme != "https" or new is None or parts.port not in (None, 443):
+    if parts.scheme != "https" or new is None or port not in (None, 443):
         return base_url
     return urlunsplit(("https", new, parts.path, parts.query, parts.fragment))
 
@@ -152,7 +159,7 @@ def link(slug: str, base_url: str, remote: str, create: bool = False) -> dict:
     if not base_url or not remote:
         return _err("A Jamgraf Pro address and the name of the wiki there are both "
                     "needed.")
-    if not kahalaauth.secure_url(base_url):
+    if not _sendable(base_url):
         return _err(f"{base_url} isn't an https address. A sign-in token is "
                     "sent with every request, so this has to be https.")
     wrong = _bad_remote(remote)
@@ -164,7 +171,13 @@ def link(slug: str, base_url: str, remote: str, create: bool = False) -> dict:
         if not made["ok"]:
             return made
         remote = made["remote"]
-    wikis.set_link(slug, base_url, remote)
+    if not wikis.set_link(slug, base_url, remote):
+        # The local wiki went away while the server was answering. Say what is
+        # true: the wiki may now exist there, and nothing here points at it.
+        return _err("The local wiki was removed while this was running, so "
+                    "nothing was linked." + (f" “{remote}” was created on "
+                    "Jamgraf Pro and is still there." if made.get("created")
+                    else ""))
     return {"ok": True, "error": "", "base_url": base_url, "remote": remote,
             "created": made.get("created", False), "note": made.get("note", "")}
 
@@ -255,7 +268,36 @@ def create_remote(slug: str) -> dict:
     return _ensure_remote(lk["base_url"], lk["remote"], wikis.name_of(slug))
 
 
-def remote_wikis(base_url: str) -> dict:
+def _sendable(base_url: str) -> bool:
+    """https with a host, and a port that parses: somewhere a token may go."""
+    if not kahalaauth.secure_url(base_url):
+        return False
+    try:
+        urlsplit(base_url).port
+    except ValueError:
+        return False
+    return True
+
+
+def known_base(base_url: str) -> bool:
+    """Whether ``base_url`` is a Jamgraf Pro this install already trusts.
+
+    That is the default address, or one some local wiki is already linked to --
+    a link is the person saying "my token goes here", and push and pull already
+    send it there. Anything else is an address merely *typed*, and the picker
+    may not send the token to it until the person asks (see `remote_wikis`).
+    """
+    base_url = canonical_base(base_url)
+    if base_url == default_base_url():
+        return True
+    for w in wikis.list_wikis():
+        lk = _canonical(wikis.get_link(w["slug"]))
+        if lk and lk["base_url"] == base_url:
+            return True
+    return False
+
+
+def remote_wikis(base_url: str, confirmed: bool = False) -> dict:
     """The wikis this account can see on ``base_url``, for a picker (#117).
 
     ``GET /api/wikis`` answers for the caller's **workspace** (tenant) and names
@@ -267,13 +309,25 @@ def remote_wikis(base_url: str) -> dict:
     The address is the caller's. That is why the route serving this is a POST:
     the middleware's same-origin check covers every POST under ``/kahala``, and
     a GET would let any web page aim our bearer token at a host it names.
+
+    Same-origin says *who* may ask, not *where* the token goes, and the pane
+    looks a list up as an address is typed. So an address that isn't
+    `known_base` is answered with ``confirm: True`` and no request at all until
+    ``confirmed`` -- which the pane sends only from a button naming that host.
+    Otherwise a mistyped or pasted address would receive the token on a
+    ``change`` event, before anybody pressed Link.
     """
     base_url = canonical_base(base_url)
     if not base_url:
         return _err("A Jamgraf Pro address is needed.")
-    if not kahalaauth.secure_url(base_url):
+    if not _sendable(base_url):
         return _err(f"{base_url} isn't an https address. A sign-in token is "
                     "sent with every request, so this has to be https.")
+    if not confirmed and not known_base(base_url):
+        return {"ok": False, "confirm": True, "base_url": base_url,
+                "error": (f"{base_url} isn't a Jamgraf Pro this app has used "
+                          "before. Listing its wikis sends your sign-in "
+                          "token there.")}
     token = kahalaauth.access_token()
     if not token:
         return _err(_signed_out())
@@ -498,7 +552,7 @@ def clone(base_url: str, remote: str, name: str = "") -> dict:
     if not base_url or not remote:
         return _err("A Jamgraf Pro address and the name of the wiki there are both "
                     "needed.")
-    if not kahalaauth.secure_url(base_url):
+    if not _sendable(base_url):
         return _err(f"{base_url} isn't an https address. A sign-in token is "
                     "sent with every request, so this has to be https.")
     wrong = _bad_remote(remote)

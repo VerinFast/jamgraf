@@ -172,16 +172,14 @@
         </form>
         {# Opens in the browser where you are already signed in to Jamgraf Pro.
            data-open-url is the app's existing "use the system browser" hook. #}
-        {% if not status.last_pull and not status.last_push %}
-        {# Nothing has moved yet, which is exactly when the wiki may not exist
-           there. Idempotent server-side, so pressing it on one that does is a
-           harmless "already there". #}
+        {# Offered even after a sync: a wiki deleted there since is exactly what
+           a push 404 sends people here to recreate. Idempotent server-side, so
+           pressing it on one that exists is a harmless "already there". #}
         <form method="post" action="/kahala/create" style="display:inline">
           <input type="hidden" name="wiki" value="{{ subject }}">
           <button class="btn" type="submit"
                   {{ 'disabled' if not status.signed_in }}>Create it there</button>
         </form>
-        {% endif %}
         <a class="btn" href="{{ status.manage_url }}"
            data-open-url="{{ status.manage_url }}"
            target="_blank" rel="noopener noreferrer">Open Jamgraf Pro…</a>
@@ -262,10 +260,12 @@
       <table class="modeltable" id="kahala-remote-table" hidden><tbody></tbody></table>
     </div>
     {% endif %}
+    {# Same address as the list above, or a slug picked from it would be
+       cloned from a different server. #}
     <form method="post" action="/kahala/clone" class="addmodel">
       <label>Jamgraf Pro address
         <input type="url" name="base_url" required data-remote-source
-               value="{{ suggest.base_url }}"
+               value="{{ status.base_url or suggest.base_url }}"
                placeholder="https://jamgraf.verinfast.com"></label>
       <label>Wiki name there
         <input type="text" name="remote" required list="kahala-remote-list"
@@ -308,17 +308,37 @@
       return f;
     }
 
-    function load(base) {
-      if (!base) return;
-      state.hidden = false; table.hidden = true;
-      state.textContent = 'Looking up the wikis you can see on ' + base + '…';
+    var latest = 0;   // only the newest lookup may draw; a slow old one is dropped
+
+    function clear(text) {
+      table.tBodies[0].textContent = ''; list.textContent = '';
+      table.hidden = true; state.hidden = false; state.textContent = text;
+    }
+
+    function load(base, confirmed) {
+      var mine = ++latest;
+      if (!base) { clear('Enter a Jamgraf Pro address to see its wikis.'); return; }
+      clear('Looking up the wikis you can see on ' + base + '…');
+      var form = {base_url: base};
+      if (confirmed) form.confirm = '1';
       fetch('/kahala/remote-wikis', {method: 'POST',
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: new URLSearchParams({base_url: base})})
+        body: new URLSearchParams(form)})
         .then(function (r) { return r.json(); })
         .then(function (d) {
+          if (mine !== latest) return;
           var body = table.tBodies[0];
-          body.textContent = ''; list.textContent = '';
+          clear('');
+          if (d.confirm) {
+            // An address this app hasn't used: the token goes nowhere new
+            // until the person asks, by name.
+            state.textContent = d.error + ' ';
+            var b = el('button', 'List wikis on ' + d.base_url);
+            b.className = 'btn'; b.type = 'button';
+            b.addEventListener('click', function () { load(base, true); });
+            state.appendChild(b);
+            return;
+          }
           if (!d.ok) { state.textContent = d.error; return; }
           // WHERE these come from: the workspace (tenant) the server resolved
           // for this account, so a link never lands somewhere unannounced.
@@ -341,7 +361,9 @@
           });
           table.hidden = !d.wikis.length;
         })
-        .catch(function () { state.textContent = 'Couldn’t ask for the list of wikis.'; });
+        .catch(function () {
+          if (mine === latest) state.textContent = 'Couldn’t ask for the list of wikis.';
+        });
     }
 
     load(box.getAttribute('data-base'));
