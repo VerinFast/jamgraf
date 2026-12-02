@@ -220,3 +220,49 @@ def test_refusals_name_jamgraf_pro(wiki, http, monkeypatch):
     http(lambda r: httpx.Response(403, json={"detail": "forbidden"}))
     out = kahala.push("main")
     assert "Jamgraf Pro" in out["error"] and "Kahala" not in out["error"]
+
+
+# --- review follow-ups (PR #119) ----------------------------------------------
+
+
+def test_a_relink_mid_transfer_does_not_stamp_the_new_remote(wiki, http,
+                                                              monkeypatch):
+    """The push went to the old remote; the new one was never contacted."""
+    _signed_in(monkeypatch)
+    kahala.link("main", *REMOTE)
+
+    def respond(request):
+        kahala.link("main", REMOTE[0], "a-different-wiki")   # meanwhile...
+        return httpx.Response(200, json={"pages": 1})
+
+    http(respond)
+    out = kahala.push("main", full=True)
+    assert out["ok"], out.get("error")
+    assert kahala.status("main")["last_push"] == "", \
+        "a push to one wiki was recorded against another"
+    assert "wasn't recorded" in out.get("note", ""), \
+        "a stamp that didn't land was passed over in silence"
+
+
+def test_record_sync_refuses_a_link_other_than_the_one_used(wiki):
+    kahala.link("main", *REMOTE)
+    assert wikis.record_sync("main", "pull", REMOTE[0], "elsewhere") is False
+    assert kahala.status("main")["last_pull"] == ""
+    assert wikis.record_sync("main", "pull", REMOTE[0] + "/", REMOTE[1]) is True
+
+
+def test_relinking_an_old_link_to_the_same_remote_keeps_it_untracked(wiki):
+    """Re-saving must not turn "no pull on record" into a false "never"."""
+    _make_legacy("main")
+    kahala.link("main", *REMOTE)
+    st = kahala.status("main")
+    assert not st["tracked"] and st["linked_at"] == ""
+
+
+def test_the_table_of_links_shows_pushes_too(wiki, monkeypatch):
+    kahala.link("main", *REMOTE)
+    kahala.link("beaconlight", REMOTE[0], "beaconlight")
+    wikis.record_sync("beaconlight", "push")
+    text = " ".join(_visible(_pane(monkeypatch)).split())
+    assert "pushed just now" in text, "a push is hidden from the overview"
+    assert "never pushed" in text

@@ -126,8 +126,10 @@
         {% if status.last_pull %}
           Last pulled <span title="{{ status.last_pull }}">{{ status.last_pull | ago }}</span>.
         {% elif status.tracked %}
-          <strong>Never pulled.</strong> Nothing from Jamgraf Pro has arrived in
-          this wiki yet — linking only records the address. Pull to fetch it.
+          <strong>Never pulled.</strong> Nothing has come down through this link
+          since it was made
+          <span title="{{ status.linked_at }}">{{ status.linked_at | ago }}</span>
+          — linking only records the address. Pull to fetch it.
         {% else %}
           No pull on record. This link was made before Jamgraf kept one, so it
           may have been pulled; pulling again is safe, because it only merges.
@@ -256,6 +258,8 @@
               {% if lk.last_pull %}pulled {{ lk.last_pull | ago }}
               {% elif lk.linked_at %}<strong>never pulled</strong>
               {% else %}no pull on record{% endif %}
+              {% if lk.last_push %}· pushed {{ lk.last_push | ago }}
+              {% elif lk.linked_at %}· never pushed{% endif %}
             </div></td>
           <td><a class="btn" href="/kahala?wiki={{ slug }}">Open</a></td>
         </tr>

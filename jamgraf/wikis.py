@@ -378,6 +378,11 @@ def set_link(slug: str, base_url: str, remote: str) -> bool:
     names the same remote wiki: a ``last_pull`` recorded against one wiki says
     nothing about another, and carrying it across would make a never-pulled
     link read as synced -- the exact misreading issue #101 is about.
+
+    Re-saving a link made before the record existed keeps it *without* a
+    ``linked_at``: stamping one now would mark it tracked, and a tracked link
+    with no ``last_pull`` reads "never pulled" about a wiki that may have been
+    pulled for months.
     """
     base_url = base_url.rstrip("/")
     with _lock:
@@ -387,9 +392,11 @@ def set_link(slug: str, base_url: str, remote: str) -> bool:
                 old = w.get("kahala") if isinstance(w.get("kahala"), dict) else {}
                 same = (old.get("base_url") == base_url
                         and old.get("remote") == remote)
-                link = {"base_url": base_url, "remote": remote,
-                        "linked_at": (old.get("linked_at") if same else None)
-                        or _now()}
+                link = {"base_url": base_url, "remote": remote}
+                if not same:
+                    link["linked_at"] = _now()
+                elif old.get("linked_at"):
+                    link["linked_at"] = old["linked_at"]
                 if same:
                     for key in _SYNC_KEYS:
                         if old.get(key):
@@ -406,11 +413,15 @@ def set_link(slug: str, base_url: str, remote: str) -> bool:
 _SYNC_KEYS = ("last_pull", "last_push")
 
 
-def record_sync(slug: str, action: str) -> bool:
+def record_sync(slug: str, action: str, base_url: str | None = None,
+                remote: str | None = None) -> bool:
     """Note that a ``pull`` or ``push`` of ``slug`` just succeeded.
 
     A no-op for a wiki that isn't linked (or no longer is): the stamp belongs to
-    the link, and a link forgotten mid-transfer should stay forgotten.
+    the link, and a link forgotten mid-transfer should stay forgotten. Given the
+    ``base_url``/``remote`` the transfer actually used, it is also a no-op when
+    the link was pointed somewhere else meanwhile -- stamping the new link would
+    claim a sync with a wiki nobody contacted.
     """
     key = {"pull": "last_pull", "push": "last_push"}.get(action)
     if key is None:
@@ -418,8 +429,13 @@ def record_sync(slug: str, action: str) -> bool:
     with _lock:
         reg = _load()
         for w in reg["wikis"]:
-            if w["slug"] == slug and isinstance(w.get("kahala"), dict):
-                w["kahala"][key] = _now()
+            lk = w.get("kahala")
+            if w["slug"] == slug and isinstance(lk, dict):
+                if base_url is not None and (
+                        lk.get("base_url") != base_url.rstrip("/")
+                        or lk.get("remote") != remote):
+                    return False
+                lk[key] = _now()
                 _save(reg)
                 return True
     return False
