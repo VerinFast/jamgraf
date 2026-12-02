@@ -2,8 +2,9 @@
 
 A stable link that opens the desktop app at a specific place. Implementation:
 [`jamgraf/deeplink.py`](../jamgraf/deeplink.py) (parsing + allow-list) and
-`_install_deeplink_handler` in [`jamgraf_app.py`](../jamgraf_app.py) (the macOS
-event handler).
+`install_deeplinks` in [`jamgraf/desktop/macos.py`](../jamgraf/desktop/macos.py)
+(the macOS Apple Event handler; [`jamgraf/desktop/windows.py`](../jamgraf/desktop/windows.py)
+has the same name and installs nothing — see below).
 
 ## Forms
 
@@ -39,7 +40,7 @@ headings, and what MCP `get_page` returns in `outline`.
 
 ## Why not just an http:// URL
 
-`jamgraf_app._pick_port` scans for a free port at startup, so an install serving
+`jamgraf.desktop._pick_port` scans for a free port at startup, so an install serving
 `127.0.0.1:8787` today can be on `8788` tomorrow. An http link embeds that port
 and goes stale; `jamgraf://` doesn't.
 

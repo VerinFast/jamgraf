@@ -829,6 +829,9 @@ def kahala_pane(request: Request, wiki: str = "", ok: str = "", error: str = "")
     return templates.TemplateResponse(request, "kahala.html", _ctx(
         request, ok=ok, error=error, subject=slug,
         status=kahala.status(slug), suggest=kahala.suggested_link(slug),
+        # Every local wiki, so the pane can switch which one it is linking
+        # rather than always meaning whichever wiki happened to be open (#117).
+        local_wikis=wikis.list_wikis(),
         links={w["slug"]: wikis.get_link(w["slug"]) for w in wikis.list_wikis()}))
 
 
@@ -912,10 +915,31 @@ def kahala_signout(wiki: str = Form("")):
 
 @app.post("/kahala/link")
 def kahala_link(wiki: str = Form(...), base_url: str = Form(...),
-                remote: str = Form(...)):
-    done = kahala.link(wiki, base_url, remote)
-    return _kahala_back(wiki, ok="Linked." if done["ok"] else "",
+                remote: str = Form(...), create: str = Form("")):
+    done = kahala.link(wiki, base_url, remote, create=bool(create))
+    ok = ""
+    if done["ok"]:
+        # Linking moves nothing (#101, #117), so say what does, right where the
+        # person is looking -- not only in a note further down the page.
+        ok = (f"Linked. {done.get('note', '')} Nothing has been pulled yet — "
+              "pull to bring its pages here.").replace("  ", " ")
+    return _kahala_back(wiki, ok=ok, error=done.get("error", ""))
+
+
+@app.post("/kahala/create")
+def kahala_create(wiki: str = Form(...)):
+    done = kahala.create_remote(wiki)
+    return _kahala_back(wiki, ok=done.get("note", "") if done["ok"] else "",
                         error=done.get("error", ""))
+
+
+@app.post("/kahala/remote-wikis")
+def kahala_remote_wikis(base_url: str = Form(...)):
+    """The picker's list (#117). POST, not GET, on purpose: the address is the
+    caller's and the request carries our bearer token, and only POSTs under
+    /kahala get the middleware's same-origin check -- a GET would let any web
+    page point the token at a host of its choosing."""
+    return JSONResponse(kahala.remote_wikis(base_url))
 
 
 @app.post("/kahala/unlink")
