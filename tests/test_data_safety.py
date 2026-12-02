@@ -754,6 +754,33 @@ def test_backups_are_on_by_default_and_land_where_the_docs_say(wiki):
     assert snapshot.exists()
 
 
+def test_listing_backups_survives_a_run_removing_a_file(wiki, monkeypatch):
+    """A run creates `<slug>.db` and removes it again for a wiki it skips.
+
+    The page for a damaged wiki lists backups at startup, while the first run is
+    skipping exactly that wiki, so the listing raced the removal; on Windows CI
+    it lost, and the page fell back to the bare last-resort HTML. A file that
+    vanished between the glob and the stat is simply not listed.
+    """
+    snap = config.DATA_DIR / "backups" / "2026-01-01_0000"
+    snap.mkdir(parents=True)
+    (snap / "beaconlight.db").write_bytes(b"x" * 10)
+    gone = snap / "main.db"
+    gone.write_bytes(b"y")
+    real_stat = type(gone).stat
+
+    def stat(self, *a, **kw):
+        if self == gone:                       # removed after the glob saw it
+            raise FileNotFoundError(2, "No such file", str(self))
+        return real_stat(self, *a, **kw)
+
+    monkeypatch.setattr(type(gone), "stat", stat)
+    [item] = backups.list_backups()
+    assert item["wikis"] == ["beaconlight"]
+    assert item["bytes"] == 10
+    assert backups.restore_hint()["count"] == 1
+
+
 def test_a_backup_snapshot_carries_images_and_history_too(wiki):
     """"A snapshot is a complete copy" is a claim the Settings pane makes."""
     store.create_page("Nana's Pie", "the only copy")
