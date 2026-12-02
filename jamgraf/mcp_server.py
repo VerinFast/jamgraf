@@ -1354,27 +1354,32 @@ def generate_image(slug: str, description: str) -> dict:
 
 @mcp.tool
 def kahala_status() -> dict:
-    """Whether this wiki is linked to a Kahala wiki, and whether we're signed in.
+    """Whether this wiki is linked to a Jamgraf Pro wiki, and whether we're signed in.
 
-    Touches no network. `linked` false means the person at the machine has not
-    connected this wiki to a Kahala one yet; `signed_in` false means push and
-    pull will refuse until they sign in from Jamgraf's Kahala pane."""
+    Jamgraf Pro is the hosted server (formerly called Kahala, which is why the
+    tool names still say `kahala`). Touches no network. `linked` false means the
+    person at the machine has not connected this wiki to a Jamgraf Pro one yet;
+    `signed_in` false means push and pull will refuse until they sign in from
+    Jamgraf's "Sync with Jamgraf Pro" pane. `linked` is local configuration
+    only: `last_pull` / `last_push` say when a transfer last succeeded, and an
+    empty `last_pull` with `tracked` true means nothing has ever been pulled --
+    so an empty wiki here says nothing about whether the remote is empty."""
     active = _require_wiki()
     return kahala.status(active)
 
 
 @mcp.tool
 def kahala_push(full: bool = False) -> dict:
-    """Send this wiki up to its linked Kahala wiki.
+    """Send this wiki up to its linked Jamgraf Pro wiki.
 
     Sends only what changed by default, falling back to the whole wiki when the
     far end can't take an incremental transfer; `full=True` forces the whole
     wiki. The result's `mode` says which actually ran.
 
     **Merges, and deletes nothing there**: pages are added or updated by slug, so
-    a page deleted here is still on Kahala afterwards. Needs owner/admin rights
-    on that wiki, which Kahala enforces. Returns ok=false with a plain reason
-    when the wiki isn't linked, the sign-in has expired, or Kahala is
+    a page deleted here is still on Jamgraf Pro afterwards. Needs owner/admin
+    rights on that wiki, which Jamgraf Pro enforces. Returns ok=false with a plain reason
+    when the wiki isn't linked, the sign-in has expired, or Jamgraf Pro is
     unreachable -- none of which changes anything locally."""
     active = _require_wiki()
     return kahala.push(active, full=full)
@@ -1382,7 +1387,7 @@ def kahala_push(full: bool = False) -> dict:
 
 @mcp.tool
 def kahala_pull(full: bool = False) -> dict:
-    """Bring the linked Kahala wiki down into this one.
+    """Bring the linked Jamgraf Pro wiki down into this one.
 
     Fetches only what changed by default; `full=True` forces the whole wiki, and
     the result's `mode` says which ran. Custom elements, templates and images

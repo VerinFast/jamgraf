@@ -270,7 +270,7 @@ def test_a_move_that_cannot_be_read_back_leaves_the_old_sign_in(keychain, capsys
     assert secretstore.get_secret(ACCOUNT) == "refresh-token"   # still signed in
 
     assert keychain.items == {("Waikiki", ACCOUNT): "refresh-token"}
-    assert "could not move the Kahala sign-in" in capsys.readouterr().err
+    assert "could not move the Jamgraf Pro sign-in" in capsys.readouterr().err
 
 
 def test_a_current_sign_in_wins_and_the_old_one_is_not_consulted(keychain):

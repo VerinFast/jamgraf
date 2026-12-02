@@ -71,6 +71,14 @@ two in parity (same substance, different voice) whenever you change either.
   wikis over its `/api/interchange/*` wire (clone, push, pull). Holds the link
   record accessors and the wording of every refusal; no SQL, no format code —
   the bundle is the vendored interchange library's. Sits below the routes.
+  **Users know the server as Jamgraf Pro** (issue #116): every string a person
+  or an agent reads says that, while code, routes (`/kahala/*`), MCP tool names
+  (`kahala_*`), config keys and the `kahala` registry key keep the code name,
+  because they are addresses other things hold. "Kahala" in this file means the
+  code name. **Linked is not synced** (issue #101): `wikis.set_link` stamps
+  `linked_at` and `wikis.record_sync` stamps `last_pull`/`last_push` only after
+  a transfer reports ok, so the pane can say "never pulled" instead of letting
+  an empty linked wiki read as an empty remote.
 - `jamgraf/kahalaauth.py` — the **OIDC public client** (`good-place-waikiki`,
   auth code + PKCE S256, no secret) that signs in to Kahala. The callback lands
   on our own loopback port, never a custom scheme.
@@ -440,7 +448,8 @@ two in parity (same substance, different voice) whenever you change either.
     merged", not "refused" — `store.import_wiki_bundle` reports when writing
     begins, because "refused" is a promise that nothing changed (the partial
     state itself is the accepted limit: `docs/data-safety.md` question 4).
-    `tests/test_kahala_sync.py` and `tests/test_secretstore.py` guard all of it;
+    `tests/test_kahala_sync.py`, `tests/test_sync_history.py` and
+    `tests/test_secretstore.py` guard all of it;
     the redirect, credential-location, CSRF, older-peer, path-segment,
     control-character, rotation and partly-merged cases are each written to fail
     if the guard is removed, and must not be relaxed to make something pass.

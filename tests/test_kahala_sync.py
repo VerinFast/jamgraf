@@ -714,7 +714,7 @@ def test_the_kahala_pane_renders_in_every_state(wiki, monkeypatch):
         wikis.set_link("main", "https://kahala.example", "remote-wiki")
         out = client.get("/kahala?wiki=main")
         assert out.status_code == 200
-        assert "Push to Kahala" in out.text
+        assert "Push to Jamgraf Pro" in out.text
         # The one sentence that keeps a merge from being a surprise.
         assert "neither deletes" in out.text.lower()
 
@@ -757,7 +757,7 @@ def test_the_pane_says_why_when_there_is_no_secure_store(wiki, monkeypatch):
         out = client.get("/kahala")
         assert out.status_code == 200
         assert "No secure place" in out.text
-        assert "Sign in to Kahala" not in out.text, \
+        assert "Sign in to Jamgraf Pro" not in out.text, \
             "a sign-in button is offered that cannot possibly work"
 
 
@@ -1146,7 +1146,7 @@ def test_the_pane_says_a_push_cannot_create_and_offers_the_way_there(wiki,
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         body = client.get("/kahala?wiki=main").text
-    assert "can’t create the wiki on Kahala" in body
+    assert "can’t create the wiki on Jamgraf Pro" in body
     assert 'data-open-url="https://kahala.example/wikis"' in body, \
         "no way to reach the page where a wiki is actually created"
 

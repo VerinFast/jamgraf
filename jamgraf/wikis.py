@@ -16,6 +16,7 @@ import re
 import shutil
 import threading
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config, db, render, structure
@@ -371,15 +372,78 @@ def get_link(slug: str) -> dict | None:
 
 
 def set_link(slug: str, base_url: str, remote: str) -> bool:
-    """Link ``slug`` to the wiki ``remote`` on the Kahala at ``base_url``."""
+    """Link ``slug`` to the wiki ``remote`` on the Kahala at ``base_url``.
+
+    Stamps ``linked_at``, and keeps the sync history only when the link still
+    names the same remote wiki: a ``last_pull`` recorded against one wiki says
+    nothing about another, and carrying it across would make a never-pulled
+    link read as synced -- the exact misreading issue #101 is about.
+
+    Re-saving a link made before the record existed keeps it *without* a
+    ``linked_at``: stamping one now would mark it tracked, and a tracked link
+    with no ``last_pull`` reads "never pulled" about a wiki that may have been
+    pulled for months.
+    """
+    base_url = base_url.rstrip("/")
     with _lock:
         reg = _load()
         for w in reg["wikis"]:
             if w["slug"] == slug:
-                w["kahala"] = {"base_url": base_url.rstrip("/"), "remote": remote}
+                old = w.get("kahala") if isinstance(w.get("kahala"), dict) else {}
+                same = (old.get("base_url") == base_url
+                        and old.get("remote") == remote)
+                link = {"base_url": base_url, "remote": remote}
+                if not same:
+                    link["linked_at"] = _now()
+                elif old.get("linked_at"):
+                    link["linked_at"] = old["linked_at"]
+                if same:
+                    for key in _SYNC_KEYS:
+                        if old.get(key):
+                            link[key] = old[key]
+                w["kahala"] = link
                 _save(reg)
                 return True
     return False
+
+
+# "Linked" is a fact about this machine's configuration; these record that a
+# transfer actually *succeeded*, which is the thing a reader assumes "linked"
+# means (issue #101). Written only after the transfer reports ok.
+_SYNC_KEYS = ("last_pull", "last_push")
+
+
+def record_sync(slug: str, action: str, base_url: str | None = None,
+                remote: str | None = None) -> bool:
+    """Note that a ``pull`` or ``push`` of ``slug`` just succeeded.
+
+    A no-op for a wiki that isn't linked (or no longer is): the stamp belongs to
+    the link, and a link forgotten mid-transfer should stay forgotten. Given the
+    ``base_url``/``remote`` the transfer actually used, it is also a no-op when
+    the link was pointed somewhere else meanwhile -- stamping the new link would
+    claim a sync with a wiki nobody contacted.
+    """
+    key = {"pull": "last_pull", "push": "last_push"}.get(action)
+    if key is None:
+        raise ValueError(f"not a sync action: {action!r}")
+    with _lock:
+        reg = _load()
+        for w in reg["wikis"]:
+            lk = w.get("kahala")
+            if w["slug"] == slug and isinstance(lk, dict):
+                if base_url is not None and (
+                        lk.get("base_url") != base_url.rstrip("/")
+                        or lk.get("remote") != remote):
+                    return False
+                lk[key] = _now()
+                _save(reg)
+                return True
+    return False
+
+
+def _now() -> str:
+    """UTC, to the second, in the ISO form ``render.time_ago`` reads."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def clear_link(slug: str) -> bool:
