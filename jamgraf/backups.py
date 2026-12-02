@@ -55,19 +55,33 @@ def interval_hours() -> int:
 
 
 def list_backups() -> list[dict]:
-    """Newest first: {name, when, wikis, bytes}."""
+    """Newest first: {name, when, wikis, bytes}.
+
+    A run can be writing while this reads: it creates ``<slug>.db`` and then
+    removes it again for a wiki it has to skip, or removes the whole directory
+    when nothing could be saved. So a file the glob just returned may already
+    be gone, and it is left out rather than raised. The page that reports a
+    damaged wiki calls this at startup, exactly while the first run is
+    skipping that wiki, and a raise here put up the bare fallback page instead.
+    """
     out = []
     for d in sorted(_root().glob("*"), reverse=True):
         if not d.is_dir():
             continue
-        files = list(d.glob("*.db"))
+        files, size = [], 0
+        for f in d.glob("*.db"):
+            try:
+                size += f.stat().st_size
+            except FileNotFoundError:
+                continue                  # removed by a run in progress
+            files.append(f)
         if not files:
             continue
         out.append({
             "name": d.name,
             "when": d.name.replace("_", " "),
             "wikis": sorted(f.stem for f in files),
-            "bytes": sum(f.stat().st_size for f in files),
+            "bytes": size,
             "path": str(d),
         })
     return out

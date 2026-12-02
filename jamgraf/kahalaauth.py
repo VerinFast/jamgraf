@@ -41,6 +41,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+import threading
 import time
 from urllib.parse import urlencode, urlparse
 
@@ -48,7 +49,17 @@ import httpx
 
 from . import appconfig, config, secretstore
 
-DEFAULT_ISSUER = "https://app.kwirker.com/kc/realms/good-place"
+# The hosted Jamgraf Pro's canonical realm: what its `JAMGRAF_PRO_OIDC_ISSUER`
+# is set to, and so the `iss` it verifies every token against (#114).
+DEFAULT_ISSUER = "https://delegate.verinfast.com/kc/realms/good-place"
+
+# Earlier defaults. `app.kwirker.com/kc` is an alias of the same Keycloak, and
+# every install that relied on the default signed in through it, so its refresh
+# token sits in the Keychain under `kahala:<that issuer>`. Read as a fallback and
+# moved, never written -- the same shape rule 13 gives the Waikiki names, for the
+# same reason: a default that changes underneath a stored credential must not
+# read as "you were signed out".
+RETIRED_DEFAULT_ISSUERS = ("https://app.kwirker.com/kc/realms/good-place",)
 DEFAULT_CLIENT_ID = "good-place-waikiki"
 
 _TIMEOUT = 20.0
@@ -132,13 +143,23 @@ def signed_in() -> bool:
     finds out, and it clears the credential when the server rejects it, so the
     two only disagree until the next push or pull.
     """
-    return bool(secretstore.get_secret(_account()))
+    return bool(_stored_refresh())
 
 
 def sign_out() -> bool:
-    """Forget the refresh token and any cached access token."""
-    _access.pop(issuer(), None)
-    return secretstore.delete_secret(_account())
+    """Forget the refresh token and any cached access token.
+
+    Under the retired default issuers too, while relying on the default: a token
+    left there would be moved straight back by the next `_stored_refresh`, and a
+    sign-out that undoes itself is the bug rule 13 names for the Keychain
+    service rename.
+    """
+    with _move_lock:     # a move in flight must not write back what we delete
+        _access.pop(issuer(), None)
+        gone = secretstore.delete_secret(_account())
+        for acct in _retired_accounts():
+            gone = secretstore.delete_secret(acct) or gone
+    return gone
 
 
 # --- the flow ----------------------------------------------------------------
@@ -248,7 +269,7 @@ def access_token() -> str | None:
     if held and held["expires"] - _SKEW > time.time():
         return held["token"]
 
-    refresh = secretstore.get_secret(_account())
+    refresh = _stored_refresh()
     if not refresh:
         return None
     try:
@@ -288,6 +309,50 @@ def access_token() -> str | None:
 
 
 # --- internals ---------------------------------------------------------------
+
+
+def _retired_accounts() -> list[str]:
+    """Where an earlier default kept the token -- only while on the default.
+
+    An install that names its issuer in `app_config.json` chose it; nothing
+    about a changed default applies to it, and borrowing another realm's token
+    would be signing in as someone it never asked to be.
+    """
+    if appconfig.get("kahala_issuer"):
+        return []
+    return [f"kahala:{old}" for old in RETIRED_DEFAULT_ISSUERS
+            if old.rstrip("/") != issuer()]
+
+
+# Held across reading a retired entry and writing it under the new account, and
+# across sign-out: without it a sign-out landing between the read and the write
+# would be undone by the write, and the person would be signed in again.
+_move_lock = threading.Lock()
+
+
+def _stored_refresh() -> str | None:
+    """The refresh token for the current issuer, moving a retired one across.
+
+    A move whose write fails keeps the old entry and still answers with it, so
+    a full Keychain costs a retry next time rather than the sign-in. If the
+    realm turns the moved token down, `access_token` drops it exactly as it
+    would any other rejected token, and the pane offers a fresh sign-in.
+    """
+    held = secretstore.get_secret(_account())
+    if held or not _retired_accounts():
+        return held or None
+    with _move_lock:
+        held = secretstore.get_secret(_account())
+        if held:
+            return held
+        for acct in _retired_accounts():
+            old = secretstore.get_secret(acct)
+            if not old:
+                continue
+            if secretstore.set_secret(_account(), old):
+                secretstore.delete_secret(acct)
+            return old
+    return None
 
 
 def _account() -> str:

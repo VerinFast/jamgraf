@@ -152,6 +152,10 @@ def wiki(tmp_path, monkeypatch):
     monkeypatch.setattr(embeddings, "get_embedder", lambda: FakeEmbedder())
     monkeypatch.setattr(embeddings, "active", lambda: ("fake", "fake"))
 
+    # The suite is written against three named wikis beside main. Shipped
+    # installs no longer seed them (#117), so the fixture asks for them itself.
+    monkeypatch.setattr(config, "SEED_WIKIS", ["Beaconlight", "Crosslake",
+                                               "StartupOS"])
     wikis.ensure_initialized()  # creates main + Beaconlight/Crosslake/StartupOS
     token = db.current_wiki.set("main")
     db.init_db()

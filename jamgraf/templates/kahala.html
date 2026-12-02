@@ -114,6 +114,20 @@
   {# --- this wiki's link ---------------------------------------------- #}
   <section class="settings" id="kahala-link">
     <h2>This wiki <span class="muted">({{ subject }})</span></h2>
+    {# The pane used to mean "whichever wiki is open", with no way to pick
+       another -- so linking StartupOS from Main linked Main (#117). #}
+    {% if local_wikis | length > 1 %}
+    <form method="get" action="/kahala" class="addmodel" id="kahala-which">
+      <label>Local wiki
+        <select name="wiki" onchange="this.form.submit()">
+          {% for w in local_wikis %}
+            <option value="{{ w.slug }}" {{ 'selected' if w.slug == subject }}>
+              {{ w.name }}{% if links.get(w.slug) %} — linked{% endif %}</option>
+          {% endfor %}
+        </select></label>
+      <noscript><button class="btn" type="submit">Show</button></noscript>
+    </form>
+    {% endif %}
     {% if status.linked %}
       <p>Linked to <strong>{{ status.remote }}</strong> on
         <code>{{ status.base_url }}</code>.</p>
@@ -158,6 +172,14 @@
         </form>
         {# Opens in the browser where you are already signed in to Jamgraf Pro.
            data-open-url is the app's existing "use the system browser" hook. #}
+        {# Offered even after a sync: a wiki deleted there since is exactly what
+           a push 404 sends people here to recreate. Idempotent server-side, so
+           pressing it on one that exists is a harmless "already there". #}
+        <form method="post" action="/kahala/create" style="display:inline">
+          <input type="hidden" name="wiki" value="{{ subject }}">
+          <button class="btn" type="submit"
+                  {{ 'disabled' if not status.signed_in }}>Create it there</button>
+        </form>
         <a class="btn" href="{{ status.manage_url }}"
            data-open-url="{{ status.manage_url }}"
            target="_blank" rel="noopener noreferrer">Open Jamgraf Pro…</a>
@@ -195,47 +217,59 @@
       <p class="muted note">Custom elements, templates and images travel with
         the pages, so a page never arrives referring to a definition that
         didn’t.</p>
-      <p class="muted note"><strong>A push can’t create the wiki on Jamgraf Pro.</strong>
-        It has to exist there first — <em>Open Jamgraf Pro…</em> goes to the
-        page where you make one. Jamgraf can’t do it for you: creating a wiki
-        there is a browser form tied to your Jamgraf Pro session, and the token
-        Jamgraf holds is only accepted on its API.</p>
+      <p class="muted note"><strong>A push doesn’t create the wiki on Jamgraf Pro.</strong>
+        If it isn’t there yet, <em>Create it there</em> makes it — that takes an
+        owner or admin of your workspace. An older Jamgraf Pro can’t be asked
+        to, and then <em>Open Jamgraf Pro…</em> goes to the page where you make
+        one by hand.</p>
     {% else %}
       <p>This wiki isn’t linked yet.</p>
       <form method="post" action="/kahala/link" class="addmodel">
         <input type="hidden" name="wiki" value="{{ subject }}">
         <label>Jamgraf Pro address
-          <input type="url" name="base_url" required
+          <input type="url" name="base_url" required data-remote-source
                  value="{{ suggest.base_url }}"
                  placeholder="https://jamgraf.verinfast.com"></label>
         <label>Wiki name there
-          <input type="text" name="remote" required
+          <input type="text" name="remote" required list="kahala-remote-list"
                  value="{{ suggest.remote }}" placeholder="{{ subject }}"></label>
+        <label class="check"><input type="checkbox" name="create" value="1"
+                 {{ 'disabled' if not status.signed_in }}>
+          Create it on Jamgraf Pro if it isn’t there yet</label>
         <button class="btn primary" type="submit">Link</button>
       </form>
       <p class="muted note">Linking only records the address here on this
         machine. It is never written into the wiki itself, so it can’t travel to
         someone you share the wiki with — and it fetches nothing: pull after
         linking to bring the wiki’s pages down.</p>
-      <p class="muted note"><strong>The wiki has to already exist on Jamgraf Pro.</strong>
-        Create it there first (its <em>Wikis</em> page), then put the name it
-        ends up with above — Jamgraf Pro turns the name you type into the slug,
-        so they can differ. Linking to something that isn’t there yet looks
-        identical to linking to another tenant’s wiki, and the push will say
-        so.</p>
+      <p class="muted note"><strong>Pick the wiki from the list</strong> (it
+        shows what your account can see once you’re signed in), or tick
+        <em>Create it</em> to make a new one under this name. A name that isn’t
+        there and isn’t created looks identical to another workspace’s wiki,
+        and the push will say so.</p>
     {% endif %}
   </section>
 
   {# --- clone --------------------------------------------------------- #}
   <section class="settings" id="kahala-clone">
     <h2>Clone a wiki from Jamgraf Pro</h2>
+    {% if status.signed_in %}
+    <div id="kahala-remote" data-base="{{ status.base_url or suggest.base_url }}">
+      <p class="muted" id="kahala-remote-state">Looking up the wikis you can
+        see on <code>{{ status.base_url or suggest.base_url }}</code>…</p>
+      <table class="modeltable" id="kahala-remote-table" hidden><tbody></tbody></table>
+    </div>
+    {% endif %}
+    {# Same address as the list above, or a slug picked from it would be
+       cloned from a different server. #}
     <form method="post" action="/kahala/clone" class="addmodel">
       <label>Jamgraf Pro address
-        <input type="url" name="base_url" required
-               value="{{ suggest.base_url }}"
+        <input type="url" name="base_url" required data-remote-source
+               value="{{ status.base_url or suggest.base_url }}"
                placeholder="https://jamgraf.verinfast.com"></label>
       <label>Wiki name there
-        <input type="text" name="remote" required placeholder="beaconlight"></label>
+        <input type="text" name="remote" required list="kahala-remote-list"
+               placeholder="beaconlight"></label>
       <label>Call it <span class="muted">(optional)</span>
         <input type="text" name="name" placeholder="same name"></label>
       <button class="btn primary" type="submit"
@@ -243,7 +277,103 @@
     </form>
     <p class="muted note">A clone always creates a <em>new</em> local wiki, so it
       can never write over one you already have.</p>
+    <datalist id="kahala-remote-list"></datalist>
   </section>
+
+  {% if status.signed_in %}
+  <script>
+  // The remote-wiki picker (#117). Asked for with a POST: the address is the
+  // person's, our bearer token goes with it, and only POSTs under /kahala get
+  // the middleware's same-origin check. Every name from the server goes in as
+  // textContent, never as markup.
+  (function () {
+    var box = document.getElementById('kahala-remote');
+    if (!box) return;
+    var state = document.getElementById('kahala-remote-state');
+    var table = document.getElementById('kahala-remote-table');
+    var list = document.getElementById('kahala-remote-list');
+
+    function el(tag, text) { var e = document.createElement(tag);
+      if (text != null) e.textContent = text; return e; }
+
+    function cloneForm(base, w) {
+      var f = el('form'); f.method = 'post'; f.action = '/kahala/clone';
+      f.style.display = 'inline';
+      [['base_url', base], ['remote', w.slug], ['name', w.name]].forEach(function (kv) {
+        var i = el('input'); i.type = 'hidden'; i.name = kv[0]; i.value = kv[1];
+        f.appendChild(i);
+      });
+      var b = el('button', 'Clone'); b.className = 'btn'; b.type = 'submit';
+      f.appendChild(b);
+      return f;
+    }
+
+    var latest = 0;   // only the newest lookup may draw; a slow old one is dropped
+
+    function clear(text) {
+      table.tBodies[0].textContent = ''; list.textContent = '';
+      table.hidden = true; state.hidden = false; state.textContent = text;
+    }
+
+    function load(base, confirmed) {
+      var mine = ++latest;
+      if (!base) { clear('Enter a Jamgraf Pro address to see its wikis.'); return; }
+      clear('Looking up the wikis you can see on ' + base + '…');
+      var form = {base_url: base};
+      if (confirmed) form.confirm = '1';
+      fetch('/kahala/remote-wikis', {method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams(form)})
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (mine !== latest) return;
+          var body = table.tBodies[0];
+          clear('');
+          if (d.confirm) {
+            // An address this app hasn't used: the token goes nowhere new
+            // until the person asks, by name.
+            state.textContent = d.error + ' ';
+            var b = el('button', 'List wikis on ' + d.base_url);
+            b.className = 'btn'; b.type = 'button';
+            b.addEventListener('click', function () { load(base, true); });
+            state.appendChild(b);
+            return;
+          }
+          if (!d.ok) { state.textContent = d.error; return; }
+          // WHERE these come from: the workspace (tenant) the server resolved
+          // for this account, so a link never lands somewhere unannounced.
+          state.textContent = d.wikis.length
+            ? 'Wikis in ' + (d.tenant ? 'workspace “' + d.tenant + '” on ' : '') + d.base_url + ':'
+            : 'This account can’t see any wikis on ' + d.base_url + ' yet.';
+          d.wikis.forEach(function (w) {
+            var o = el('option'); o.value = w.slug; o.label = w.name; list.appendChild(o);
+            var tr = el('tr'), name = el('td'), act = el('td');
+            name.appendChild(el('strong', w.name));
+            name.appendChild(el('div', '/' + w.slug)).className = 'muted wikistats';
+            if (w.linked_to) {
+              var a = el('a', 'Linked to ' + w.linked_to);
+              a.className = 'btn'; a.href = '/kahala?wiki=' + encodeURIComponent(w.linked_to);
+              act.appendChild(a);
+            } else {
+              act.appendChild(cloneForm(d.base_url, w));
+            }
+            tr.appendChild(name); tr.appendChild(act); body.appendChild(tr);
+          });
+          table.hidden = !d.wikis.length;
+        })
+        .catch(function () {
+          if (mine === latest) state.textContent = 'Couldn’t ask for the list of wikis.';
+        });
+    }
+
+    load(box.getAttribute('data-base'));
+    document.querySelectorAll('[data-remote-source]').forEach(function (input) {
+      input.addEventListener('change', function () { load(input.value.trim()); });
+    });
+  })();
+  </script>
+  {% endif %}
+
   {# --- other linked wikis -------------------------------------------- #}
   {% set others = links.items() | selectattr('1') | list %}
   {% if others %}
