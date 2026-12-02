@@ -372,7 +372,8 @@ def push(slug: str, full: bool = False) -> dict:
     See :func:`_push`. A push that succeeds is stamped on the link, so the pane
     can say when this wiki last went up rather than only that it could.
     """
-    return _recorded(slug, "push", _push(slug, full))
+    used = wikis.get_link(slug)        # read before: the stamp is for *this* link
+    return _recorded(slug, "push", _push(slug, full), used)
 
 
 def pull(slug: str, full: bool = False) -> dict:
@@ -382,21 +383,32 @@ def pull(slug: str, full: bool = False) -> dict:
     the whole status, and a wiki nothing had ever arrived in read as synced
     (issue #101).
     """
-    return _recorded(slug, "pull", _pull(slug, full))
+    used = wikis.get_link(slug)        # read before: the stamp is for *this* link
+    return _recorded(slug, "pull", _pull(slug, full), used)
 
 
-def _recorded(slug: str, action: str, out: dict) -> dict:
+def _recorded(slug: str, action: str, out: dict,
+              used: dict | None = None) -> dict:
     """Stamp a successful transfer on the link; report, never fail, if we can't.
 
     The transfer has already happened by now. A registry write that fails must
-    not turn it into an error, or the person retries a push that worked.
+    not turn it into an error, or the person retries a push that worked. Nor may
+    it pass silently: a stamp that didn't land leaves the pane showing an older
+    sync as the latest, so the result says so. ``used`` is the link the transfer
+    read before it started; the stamp goes on that link or nowhere.
     """
-    if out.get("ok"):
-        try:
-            wikis.record_sync(slug, action)
-        except Exception as exc:          # pragma: no cover - disk trouble
-            out["note"] = (f"{out.get('note', '')} (The time of this {action} "
-                           f"couldn't be recorded: {exc}.)").strip()
+    if not out.get("ok"):
+        return out
+    try:
+        done = wikis.record_sync(slug, action, *(
+            (used["base_url"], used["remote"]) if used else ()))
+        why = "" if done else ("this wiki's link changed while it ran, or the "
+                               "wiki list couldn't be read")
+    except Exception as exc:              # pragma: no cover - disk trouble
+        why = str(exc)
+    if why:
+        out["note"] = (f"{out.get('note', '')} (The time of this {action} "
+                       f"wasn't recorded: {why}.)").strip()
     return out
 
 
