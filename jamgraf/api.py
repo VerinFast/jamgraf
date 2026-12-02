@@ -403,6 +403,22 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["ago"] = render.time_ago
 
 
+def _neighbour_ok(slug: str) -> bool:
+    """Whether to offer ``slug`` as somewhere to go from a damaged wiki.
+
+    Only a file SQLite refused counts as broken (``health`` says so). Anything
+    else the probe raises -- "database is locked" while the startup sweeps are
+    writing to that wiki, on Windows CI -- says nothing about the file, and
+    used to take the whole recovery page down with it, leaving the bare
+    last-resort HTML. So it is offered, and opening it will say if it isn't
+    fine after all.
+    """
+    try:
+        return bool(wikis.health(slug)["ok"])
+    except Exception:
+        return True
+
+
 @app.exception_handler(db.WikiUnreadable)
 def wiki_unreadable(request: Request, exc: db.WikiUnreadable):
     """Say which wiki can't be opened, and how to get its content back.
@@ -422,7 +438,7 @@ def wiki_unreadable(request: Request, exc: db.WikiUnreadable):
             "error": "wiki_unreadable", "wiki": slug, "reason": exc.reason,
             "path": path, "detail": str(exc)})
     try:
-        others = [dict(w, **{"ok": wikis.health(w["slug"])["ok"]})
+        others = [dict(w, ok=_neighbour_ok(w["slug"]))
                   for w in wikis.list_wikis() if w["slug"] != slug]
         return templates.TemplateResponse(request, "unreadable.html", {
             "wiki": slug,

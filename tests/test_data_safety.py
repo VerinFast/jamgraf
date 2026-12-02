@@ -754,6 +754,26 @@ def test_backups_are_on_by_default_and_land_where_the_docs_say(wiki):
     assert snapshot.exists()
 
 
+def test_a_busy_neighbour_does_not_break_the_recovery_page(wiki, monkeypatch):
+    """Probing the *other* wikis raced the startup sweeps on Windows CI and got
+    "database is locked"; that sank the whole page to the bare fallback."""
+    _seed("main", "main text")
+    _corrupt("main")
+    real = wikis.health
+
+    def health(slug):
+        if slug == "beaconlight":
+            raise sqlite3.OperationalError("database is locked")
+        return real(slug)
+
+    monkeypatch.setattr(wikis, "health", health)
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        resp = client.get("/")
+    assert resp.status_code == 503
+    assert "Main" in resp.text, "the recovery page fell back to the bare HTML"
+    assert "Beaconlight" in resp.text, "a busy wiki was hidden as if broken"
+
+
 def test_listing_backups_survives_a_run_removing_a_file(wiki, monkeypatch):
     """A run creates `<slug>.db` and removes it again for a wiki it skips.
 
