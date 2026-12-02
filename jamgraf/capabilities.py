@@ -587,14 +587,14 @@ def _kahala_sync() -> dict:
     """
     from . import kahala, kahalaauth, secretstore, wikis
 
-    powers = "Pushing a wiki up to Kahala and pulling one back down."
-    where = {"label": "Kahala", "href": "/kahala"}
+    powers = "Pushing a wiki up to Jamgraf Pro and pulling one back down."
+    where = {"label": "Jamgraf Pro", "href": "/kahala"}
 
     if not secretstore.available():
-        return _cap("kahala", "Kahala sync", powers, UNAVAILABLE,
+        return _cap("kahala", "Jamgraf Pro sync", powers, UNAVAILABLE,
                     secretstore.unavailable_reason(),
                     remedy=_manual(
-                        "Open the Kahala pane",
+                        "Open the Jamgraf Pro pane",
                         "Nothing to install: this build has no secure store to "
                         "keep a sign-in token in, and Jamgraf will not fall back "
                         "to writing one into a plain file.",
@@ -603,24 +603,24 @@ def _kahala_sync() -> dict:
 
     can, why = kahalaauth.can_sign_in()
     if not can:
-        return _cap("kahala", "Kahala sync", powers, UNAVAILABLE, why,
+        return _cap("kahala", "Jamgraf Pro sync", powers, UNAVAILABLE, why,
                     where=where, optional=True)
 
     if not kahalaauth.signed_in():
-        return _cap("kahala", "Kahala sync", powers, DEGRADED,
-                    "Not signed in to Kahala, so push and pull will refuse.",
+        return _cap("kahala", "Jamgraf Pro sync", powers, DEGRADED,
+                    "Not signed in to Jamgraf Pro, so push and pull will refuse.",
                     remedy=_manual(
-                        "Sign in to Kahala",
-                        "Opens Kahala's own sign-in page in your browser and "
+                        "Sign in to Jamgraf Pro",
+                        "Opens Jamgraf Pro's own sign-in page in your browser and "
                         "comes back. Jamgraf never sees your password.",
                         link="/kahala"),
                     where=where, optional=True)
 
     linked = sum(1 for w in wikis.list_wikis() if wikis.get_link(w["slug"]))
-    return _cap("kahala", "Kahala sync", powers, OK,
+    return _cap("kahala", "Jamgraf Pro sync", powers, OK,
                 (f"Signed in; {linked} wiki{'' if linked == 1 else 's'} linked."
                  if linked else
-                 "Signed in. No wiki is linked to a Kahala one yet."),
+                 "Signed in. No wiki is linked to Jamgraf Pro yet."),
                 where=where, optional=True)
 
 
@@ -687,7 +687,7 @@ def report() -> list[dict]:
         _safe("updates", "Automatic updates", _updates),
         _safe("public-link", "Temporary public link", _public_link),
         _safe("semantic-search", "Semantic search", _semantic_search),
-        _safe("kahala", "Kahala sync", _kahala_sync),
+        _safe("kahala", "Jamgraf Pro sync", _kahala_sync),
     ]
     _cache[wiki] = {"at": now, "value": caps}
     return caps

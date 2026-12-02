@@ -202,7 +202,7 @@ def complete(code: str, state: str) -> dict:
                          "Start again from this page."}
     if not code:
         return {"ok": False, "next": flow["next"],
-                "error": "Kahala did not send an authorization code back."}
+                "error": "The sign-in server did not send an authorization code back."}
 
     try:
         meta = _discover()
@@ -220,7 +220,7 @@ def complete(code: str, state: str) -> dict:
     refresh = data.get("refresh_token")
     if not refresh:
         return {"ok": False, "next": flow["next"],
-                "error": "Kahala returned no refresh token, so there is nothing "
+                "error": "The sign-in server returned no refresh token, so there is nothing "
                          "to stay signed in with."}
     if not secretstore.set_secret(_account(), refresh):
         return {"ok": False, "next": flow["next"],

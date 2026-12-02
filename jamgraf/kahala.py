@@ -73,10 +73,10 @@ _BAD_IN_REMOTE = ("/", "\\", "?", "#", "%")
 def _bad_remote(remote: str) -> str:
     """Why ``remote`` can't name a wiki on Kahala, or "" when it can."""
     if remote in (".", ".."):
-        return f"“{remote}” isn't the name of a wiki on Kahala."
+        return f"“{remote}” isn't the name of a wiki on Jamgraf Pro."
     for ch in _BAD_IN_REMOTE:
         if ch in remote:
-            return (f"A wiki's name on Kahala can't contain “{ch}”. Use the name "
+            return (f"A wiki's name on Jamgraf Pro can't contain “{ch}”. Use the name "
                     "as it appears there, with nothing around it.")
     if any(ch < " " or ch == "\x7f" for ch in remote):
         return "That wiki name contains a character that can't be sent."
@@ -88,9 +88,9 @@ def _bad_remote(remote: str) -> str:
     # sides derive slugs with the same `slugify`, so we can say what it will be.
     guess = wikis.slugify(remote)
     if guess != remote:
-        return (f"Kahala addresses a wiki by its slug, not its display name — "
+        return (f"Jamgraf Pro addresses a wiki by its slug, not its display name — "
                 f"its Wikis page shows both, like “{remote} /{guess}”. "
-                f"Use “{guess}”. (If that wiki's slug ends in a number, Kahala "
+                f"Use “{guess}”. (If that wiki's slug ends in a number, Jamgraf Pro "
                 "hit a name collision when it was created; copy the slug from "
                 "that page instead.)")
     return ""
@@ -103,7 +103,7 @@ def link(slug: str, base_url: str, remote: str) -> dict:
     if not wikis.exists(slug):
         return _err("There is no local wiki by that name.")
     if not base_url or not remote:
-        return _err("A Kahala address and the name of the wiki there are both "
+        return _err("A Jamgraf Pro address and the name of the wiki there are both "
                     "needed.")
     if not kahalaauth.secure_url(base_url):
         return _err(f"{base_url} isn't an https address. A sign-in token is "
@@ -151,6 +151,17 @@ def status(slug: str) -> dict:
         "linked": bool(lk),
         "base_url": lk.get("base_url", ""),
         "remote": lk.get("remote", ""),
+        # "linked" is local configuration and says nothing about the remote;
+        # these say whether content ever actually moved (issue #101). Empty
+        # means "no record", and `tracked` tells the two empties apart: a link
+        # made by this version that has no `last_pull` was never pulled, while a
+        # link made before Jamgraf kept a record may have been pulled many times
+        # -- calling that "never" would be a new false statement in place of the
+        # old one.
+        "linked_at": lk.get("linked_at") or "",
+        "last_pull": lk.get("last_pull") or "",
+        "last_push": lk.get("last_push") or "",
+        "tracked": bool(lk.get("linked_at")),
         "signed_in": kahalaauth.signed_in() if can else False,
         "can_sign_in": can,
         "reason": why,
@@ -175,6 +186,40 @@ def status(slug: str) -> dict:
 
 
 def push(slug: str, full: bool = False) -> dict:
+    """Send the local wiki up, merging into the linked remote wiki.
+
+    See :func:`_push`. A push that succeeds is stamped on the link, so the pane
+    can say when this wiki last went up rather than only that it could.
+    """
+    return _recorded(slug, "push", _push(slug, full))
+
+
+def pull(slug: str, full: bool = False) -> dict:
+    """Bring the linked remote wiki down, merging into the local one.
+
+    See :func:`_pull`. Stamped on the link on success: "linked" alone used to be
+    the whole status, and a wiki nothing had ever arrived in read as synced
+    (issue #101).
+    """
+    return _recorded(slug, "pull", _pull(slug, full))
+
+
+def _recorded(slug: str, action: str, out: dict) -> dict:
+    """Stamp a successful transfer on the link; report, never fail, if we can't.
+
+    The transfer has already happened by now. A registry write that fails must
+    not turn it into an error, or the person retries a push that worked.
+    """
+    if out.get("ok"):
+        try:
+            wikis.record_sync(slug, action)
+        except Exception as exc:          # pragma: no cover - disk trouble
+            out["note"] = (f"{out.get('note', '')} (The time of this {action} "
+                           f"couldn't be recorded: {exc}.)").strip()
+    return out
+
+
+def _push(slug: str, full: bool = False) -> dict:
     """Send the local wiki up, merging into the linked remote wiki.
 
     Incremental by default: ask Kahala what it holds, send only the bytes it
@@ -220,11 +265,11 @@ def push(slug: str, full: bool = False) -> dict:
     summary = _json(resp)
     return {"ok": True, "error": "", "action": "push", "mode": "full",
             "detail": _counts(summary),
-            "note": ("Kahala merged this in. Nothing there was deleted."
+            "note": ("Jamgraf Pro merged this in. Nothing there was deleted."
                      + (f" {full_reason}" if full_reason else ""))}
 
 
-def pull(slug: str, full: bool = False) -> dict:
+def _pull(slug: str, full: bool = False) -> dict:
     """Bring the linked remote wiki down, merging into the local one.
 
     Incremental by default, falling back to the whole bundle when the far end
@@ -258,7 +303,7 @@ def clone(base_url: str, remote: str, name: str = "") -> dict:
     base_url = (base_url or "").strip().rstrip("/")
     remote = (remote or "").strip()
     if not base_url or not remote:
-        return _err("A Kahala address and the name of the wiki there are both "
+        return _err("A Jamgraf Pro address and the name of the wiki there are both "
                     "needed.")
     if not kahalaauth.secure_url(base_url):
         return _err(f"{base_url} isn't an https address. A sign-in token is "
@@ -280,7 +325,9 @@ def clone(base_url: str, remote: str, name: str = "") -> dict:
         return out
     wikis.set_link(local, base_url, remote)
     out["wiki"] = local
-    return out
+    # A clone IS a first pull, so say so: otherwise a freshly cloned wiki would
+    # read "never pulled" beside the pages that pull just brought.
+    return _recorded(local, "pull", out)
 
 
 # --- the incremental path (issue #58) -----------------------------------------
@@ -294,8 +341,8 @@ def clone(base_url: str, remote: str, name: str = "") -> dict:
 # as an ordinary ``ok: False`` result and does NOT fall back, because retrying a
 # genuine error the expensive way just fails again slower.
 
-_OLD_PEER = ("That Kahala is on an older interchange version, so the whole wiki "
-             "was transferred instead of just the changes.")
+_OLD_PEER = ("That Jamgraf Pro server is on an older interchange version, so "
+             "the whole wiki was transferred instead of just the changes.")
 
 _BROKEN_IMAGES = ("Some pages came back pointing at images that didn't survive "
                   "the incremental transfer, so the whole wiki was fetched to "
@@ -346,7 +393,7 @@ def _push_incremental(slug: str, lk: dict, token: str) -> dict:
             log = store.wiki_changelog_for(peer)
         payload = log.serialize()
     except wi.InterchangeError as exc:
-        return _err(f"Kahala's state vector was refused rather than merged: {exc}")
+        return _err(f"Jamgraf Pro's state vector was refused rather than merged: {exc}")
     except Exception as exc:
         return _err(f"The changes could not be gathered up: {exc}")
 
@@ -365,7 +412,7 @@ def _push_incremental(slug: str, lk: dict, token: str) -> dict:
         return bad
     return {"ok": True, "error": "", "action": "push", "mode": "incremental",
             "detail": _counts(_json(resp)),
-            "note": "Only the changes were sent. Nothing on Kahala was deleted."}
+            "note": "Only the changes were sent. Nothing on Jamgraf Pro was deleted."}
 
 
 def _pull_incremental(slug: str, lk: dict, token: str) -> dict:
@@ -397,9 +444,9 @@ def _pull_incremental(slug: str, lk: dict, token: str) -> dict:
         with _bind(slug):
             summary = store.apply_wiki_changelog(log)
     except wi.InterchangeError as exc:
-        return _err(f"Kahala's changes were refused rather than merged: {exc}")
+        return _err(f"Jamgraf Pro's changes were refused rather than merged: {exc}")
     except Exception as exc:
-        return _err(f"Kahala's changes could not be merged: {exc}")
+        return _err(f"Jamgraf Pro's changes could not be merged: {exc}")
 
     # An update is a Yjs payload naming the sender's image ids. `store` remaps
     # them after the merge, but if anything did not line up the page renders a
@@ -454,11 +501,11 @@ def _download_into(slug: str, lk: dict, token: str, action: str) -> dict:
         except Exception as exc:
             if started:
                 return _err(
-                    f"Kahala's copy was only partly merged: {exc}. Nothing was "
+                    f"Jamgraf Pro's copy was only partly merged: {exc}. Nothing was "
                     "deleted, and every page that did arrive is an ordinary "
                     "versioned page -- running the same transfer again finishes "
                     "it.")
-            return _err(f"Kahala's copy was refused rather than merged: {exc}")
+            return _err(f"Jamgraf Pro's copy was refused rather than merged: {exc}")
 
     return {"ok": True, "error": "", "action": action, "wiki": slug,
             "mode": "full", "detail": _counts(summary),
@@ -505,7 +552,7 @@ def _ready(slug: str) -> dict:
         return _err("There is no local wiki by that name.")
     lk = wikis.get_link(slug)
     if not lk:
-        return _err("This wiki isn't linked to a Kahala wiki yet.")
+        return _err("This wiki isn't linked to a Jamgraf Pro wiki yet.")
     token = kahalaauth.access_token()
     if not token:
         return _err(_signed_out())
@@ -516,7 +563,7 @@ def _signed_out() -> str:
     can, why = kahalaauth.can_sign_in()
     if not can:
         return why
-    return "You aren't signed in to Kahala, or the sign-in has expired."
+    return "You aren't signed in to Jamgraf Pro, or the sign-in has expired."
 
 
 def _refusal(resp, lk: dict, action: str, streaming: bool = False) -> dict | None:
@@ -534,11 +581,11 @@ def _refusal(resp, lk: dict, action: str, streaming: bool = False) -> dict | Non
                     "sign-in token to whatever host the redirect names. Check "
                     "the address.")
     if code == 401:
-        return _err("Kahala didn't accept the sign-in. It may have expired — "
+        return _err("Jamgraf Pro didn't accept the sign-in. It may have expired — "
                     "sign in again and retry.")
     if code == 403:
         return _err(f"You're signed in, but this account isn't an owner or "
-                    f"admin of “{lk['remote']}” on Kahala, and only they may "
+                    f"admin of “{lk['remote']}” on Jamgraf Pro, and only they may "
                     "push a whole wiki.")
     if code == 404:
         # Two different 404s wear the same clothes, and telling them apart is
@@ -552,30 +599,30 @@ def _refusal(resp, lk: dict, action: str, streaming: bool = False) -> dict | Non
             return _err(
                 f"{lk['base_url']} has no {action} route at "
                 f"{_wiki_url(lk, '')} — that is the web framework's own "
-                "\"Not Found\", not Kahala saying the wiki is missing. This "
-                "Kahala is too old for the interchange API, or it isn't a "
-                "Kahala. Nothing is wrong with the link or the wiki name.")
+                "\"Not Found\", not Jamgraf Pro saying the wiki is missing. This "
+                "server is too old for the interchange API, or it isn't "
+                "Jamgraf Pro. Nothing is wrong with the link or the wiki name.")
         hint = ""
         slugged = wikis.slugify(lk["remote"])
         if slugged != lk["remote"]:
             # Almost certainly this: the link holds a display name and the wire
             # wants a slug. Say it first, and say what to do about it.
             hint = (f" This link uses “{lk['remote']}”, which looks like a "
-                    f"display name — Kahala addresses wikis by slug, so it is "
+                    f"display name — Jamgraf Pro addresses wikis by slug, so it is "
                     f"probably “{slugged}”. Forget this link and make it again "
-                    "with the slug from Kahala's Wikis page.")
-        return _err(f"Kahala said “{said}” for “{lk['remote']}” on "
+                    "with the slug from Jamgraf Pro's Wikis page.")
+        return _err(f"Jamgraf Pro said “{said}” for “{lk['remote']}” on "
                     f"{lk['base_url']}.{hint} A push cannot create a wiki — it "
-                    "has to exist there first, and “Open Kahala” above is where "
-                    "to make it. Kahala also answers this way for a wiki that "
+                    "has to exist there first, and “Open Jamgraf Pro” above is where "
+                    "to make it. Jamgraf Pro also answers this way for a wiki that "
                     "belongs to another tenant, so check which account you "
                     "signed in as.")
     if code == 409:
-        return _err("Kahala refused the transfer as incompatible rather than "
+        return _err("Jamgraf Pro refused the transfer as incompatible rather than "
                     f"merging it: {_reason(resp)}. Nothing changed on either "
                     "side. This means the two ends are on different "
                     "wiki-interchange versions.")
-    return _err(f"Kahala answered {code} to the {action}: {_reason(resp)}")
+    return _err(f"Jamgraf Pro answered {code} to the {action}: {_reason(resp)}")
 
 
 def _reason(resp) -> str:

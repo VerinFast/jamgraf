@@ -1,15 +1,19 @@
 {% extends "base.html" %}
-{% block title %}Kahala — Jamgraf{% endblock %}
+{# The service is called Jamgraf Pro (issue #116). Routes, ids and the module
+   stay `kahala`: they are addresses, not names, and rule 13 says what renaming
+   an address costs. Only words a person reads change here. #}
+{% block title %}Jamgraf Pro — Jamgraf{% endblock %}
 {% block content %}
-  <div class="article-head"><h1>Kahala</h1></div>
+  <div class="article-head"><h1>Jamgraf Pro</h1></div>
 
   {% if ok %}<div class="banner ok">{{ ok }}</div>{% endif %}
   {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
 
-  <p class="muted">Kahala is the shared, server-side half of the same wiki. A
-    local wiki can be linked to one there, then pushed up or pulled down. Only
-    content travels — pages, their hierarchy, elements, templates and images.
-    Search indexes are rebuilt on arrival rather than sent.</p>
+  <p class="muted">Jamgraf Pro (formerly Kahala) is the shared, server-side
+    half of the same wiki. A local wiki can be linked to one there, then pushed
+    up or pulled down. Only content travels — pages, their hierarchy, elements,
+    templates and images. Search indexes are rebuilt on arrival rather than
+    sent.</p>
 
   {# --- signing in ---------------------------------------------------- #}
   <section class="settings" id="kahala-account">
@@ -25,8 +29,8 @@
         {{ status.store_name }}, never in a wiki file, so it is not included
         when you save or share a wiki.</p>
       <p class="muted note">One sign-in per install, not per wiki: every linked
-        wiki uses this identity. If you need a Kahala on a different sign-in
-        server, sign out and set <code>kahala_issuer</code> in
+        wiki uses this identity. If you need a Jamgraf Pro on a different
+        sign-in server, sign out and set <code>kahala_issuer</code> in
         <code>app_config.json</code> — a proper per-link setting is
         <a href="https://github.com/VerinFast/jamgraf/issues/95">tracked</a>.</p>
       <form method="post" action="/kahala/signout">
@@ -36,12 +40,14 @@
     {% else %}
       <p>You aren’t signed in to <code>{{ status.issuer }}</code> yet.</p>
       <a class="btn primary" id="kahala-signin"
-         href="/kahala/signin?wiki={{ subject }}">Sign in to Kahala</a>
+         href="/kahala/signin?wiki={{ subject }}">Sign in to Jamgraf Pro</a>
       <span class="muted" id="kahala-waiting" hidden>Waiting for the browser…</span>
-      <p class="muted note">This opens Kahala’s own sign-in page in your web
-        browser — not inside Jamgraf — so you get your usual session, your
-        password manager and whatever second factor your organisation uses.
-        Jamgraf never sees your password.</p>
+      <p class="muted note">This opens the sign-in page in your web browser —
+        not inside Jamgraf — so you get your usual session, your password
+        manager and whatever second factor your organisation uses. Jamgraf
+        never sees your password.</p>
+      <p class="muted note">Signing in doesn’t fetch anything by itself. Once
+        you’re in, link a wiki below and pull it, or clone one.</p>
 
       <script>
       (function () {
@@ -112,26 +118,47 @@
       <p>Linked to <strong>{{ status.remote }}</strong> on
         <code>{{ status.base_url }}</code>.</p>
 
+      {# "Linked" is configuration on this machine, not a claim about the
+         remote. Say whether anything ever actually moved (issue #101), and say
+         "never pulled" outright -- that is the state that used to read as
+         "synced, and the remote is empty". #}
+      <p id="kahala-history">
+        {% if status.last_pull %}
+          Last pulled <span title="{{ status.last_pull }}">{{ status.last_pull | ago }}</span>.
+        {% elif status.tracked %}
+          <strong>Never pulled.</strong> Nothing from Jamgraf Pro has arrived in
+          this wiki yet — linking only records the address. Pull to fetch it.
+        {% else %}
+          No pull on record. This link was made before Jamgraf kept one, so it
+          may have been pulled; pulling again is safe, because it only merges.
+        {% endif %}
+        {% if status.last_push %}
+          Last pushed <span title="{{ status.last_push }}">{{ status.last_push | ago }}</span>.
+        {% elif status.tracked %}
+          Never pushed.
+        {% endif %}
+      </p>
+
       <div class="kahala-actions">
         <form method="post" action="/kahala/push" style="display:inline">
           <input type="hidden" name="wiki" value="{{ subject }}">
           <button class="btn primary" type="submit"
-                  {{ 'disabled' if not status.signed_in }}>Push to Kahala</button>
+                  {{ 'disabled' if not status.signed_in }}>Push to Jamgraf Pro</button>
         </form>
         <form method="post" action="/kahala/pull" style="display:inline">
           <input type="hidden" name="wiki" value="{{ subject }}">
           <button class="btn" type="submit"
-                  {{ 'disabled' if not status.signed_in }}>Pull from Kahala</button>
+                  {{ 'disabled' if not status.signed_in }}>Pull from Jamgraf Pro</button>
         </form>
         <form method="post" action="/kahala/unlink" style="display:inline">
           <input type="hidden" name="wiki" value="{{ subject }}">
           <button class="btn" type="submit">Forget this link</button>
         </form>
-        {# Opens in the browser where you are already signed in to Kahala.
+        {# Opens in the browser where you are already signed in to Jamgraf Pro.
            data-open-url is the app's existing "use the system browser" hook. #}
         <a class="btn" href="{{ status.manage_url }}"
            data-open-url="{{ status.manage_url }}"
-           target="_blank" rel="noopener noreferrer">Open Kahala…</a>
+           target="_blank" rel="noopener noreferrer">Open Jamgraf Pro…</a>
       </div>
 
       <details class="muted note">
@@ -160,25 +187,25 @@
       {# The one thing people misread about a snapshot round-trip. Say it on the
          page, next to the buttons, not only in the docs. #}
       <p class="muted note"><strong>Both directions merge; neither deletes.</strong>
-        A push adds and updates pages on Kahala and removes nothing there; a pull
-        does the same here. So a page you deleted locally is still on Kahala, and
-        a pull will bring it back.</p>
+        A push adds and updates pages on Jamgraf Pro and removes nothing there;
+        a pull does the same here. So a page you deleted locally is still on
+        Jamgraf Pro, and a pull will bring it back.</p>
       <p class="muted note">Custom elements, templates and images travel with
         the pages, so a page never arrives referring to a definition that
         didn’t.</p>
-      <p class="muted note"><strong>A push can’t create the wiki on Kahala.</strong>
-        It has to exist there first — <em>Open Kahala…</em> goes to the page where
-        you make one. Jamgraf can’t do it for you: creating a wiki there is a
-        browser form tied to your Kahala session, and the token Jamgraf holds is
-        only accepted on Kahala’s API.</p>
+      <p class="muted note"><strong>A push can’t create the wiki on Jamgraf Pro.</strong>
+        It has to exist there first — <em>Open Jamgraf Pro…</em> goes to the
+        page where you make one. Jamgraf can’t do it for you: creating a wiki
+        there is a browser form tied to your Jamgraf Pro session, and the token
+        Jamgraf holds is only accepted on its API.</p>
     {% else %}
       <p>This wiki isn’t linked yet.</p>
       <form method="post" action="/kahala/link" class="addmodel">
         <input type="hidden" name="wiki" value="{{ subject }}">
-        <label>Kahala address
+        <label>Jamgraf Pro address
           <input type="url" name="base_url" required
                  value="{{ suggest.base_url }}"
-                 placeholder="https://kahala.example.com"></label>
+                 placeholder="https://jamgraf.verinfast.com"></label>
         <label>Wiki name there
           <input type="text" name="remote" required
                  value="{{ suggest.remote }}" placeholder="{{ subject }}"></label>
@@ -186,23 +213,25 @@
       </form>
       <p class="muted note">Linking only records the address here on this
         machine. It is never written into the wiki itself, so it can’t travel to
-        someone you share the wiki with.</p>
-      <p class="muted note"><strong>The wiki has to already exist on Kahala.</strong>
-        Create it there first (its <em>Wikis</em> page), then put the name it ends
-        up with above — Kahala turns the name you type into the slug, so they can
-        differ. Linking to something that isn’t there yet looks identical to
-        linking to another tenant’s wiki, and the push will say so.</p>
+        someone you share the wiki with — and it fetches nothing: pull after
+        linking to bring the wiki’s pages down.</p>
+      <p class="muted note"><strong>The wiki has to already exist on Jamgraf Pro.</strong>
+        Create it there first (its <em>Wikis</em> page), then put the name it
+        ends up with above — Jamgraf Pro turns the name you type into the slug,
+        so they can differ. Linking to something that isn’t there yet looks
+        identical to linking to another tenant’s wiki, and the push will say
+        so.</p>
     {% endif %}
   </section>
 
   {# --- clone --------------------------------------------------------- #}
   <section class="settings" id="kahala-clone">
-    <h2>Clone a wiki from Kahala</h2>
+    <h2>Clone a wiki from Jamgraf Pro</h2>
     <form method="post" action="/kahala/clone" class="addmodel">
-      <label>Kahala address
+      <label>Jamgraf Pro address
         <input type="url" name="base_url" required
                value="{{ suggest.base_url }}"
-               placeholder="https://kahala.example.com"></label>
+               placeholder="https://jamgraf.verinfast.com"></label>
       <label>Wiki name there
         <input type="text" name="remote" required placeholder="beaconlight"></label>
       <label>Call it <span class="muted">(optional)</span>
@@ -213,7 +242,6 @@
     <p class="muted note">A clone always creates a <em>new</em> local wiki, so it
       can never write over one you already have.</p>
   </section>
-
   {# --- other linked wikis -------------------------------------------- #}
   {% set others = links.items() | selectattr('1') | list %}
   {% if others %}
@@ -223,7 +251,12 @@
       {% for slug, lk in others %}
         <tr>
           <td><strong>{{ slug }}</strong>
-            <div class="muted wikistats">{{ lk.remote }} on {{ lk.base_url }}</div></td>
+            <div class="muted wikistats">{{ lk.remote }} on {{ lk.base_url }}
+              ·
+              {% if lk.last_pull %}pulled {{ lk.last_pull | ago }}
+              {% elif lk.linked_at %}<strong>never pulled</strong>
+              {% else %}no pull on record{% endif %}
+            </div></td>
           <td><a class="btn" href="/kahala?wiki={{ slug }}">Open</a></td>
         </tr>
       {% endfor %}

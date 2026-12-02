@@ -5,7 +5,7 @@ Claude (via Claude Desktop over MCP) and you edit the **same document at the sam
 time**, seeing each other's changes live.
 
 > **Jamgraf used to be called Waikiki.** If you're upgrading, there is nothing to
-> do: the first launch moves your wikis, your Kahala sign-in and the app itself to
+> do: the first launch moves your wikis, your Jamgraf Pro sign-in and the app itself to
 > the new name, and everything that still says the old one keeps working — your
 > Claude Desktop config, doorman, `waikiki://` links, all of it. If you had both an
 > old Waikiki folder and a new Jamgraf one full of wikis, nothing is merged or
@@ -58,7 +58,7 @@ offers them separately, because they are not the same kind of change.
 
 The **name** is the label you read in the switcher and the header. Changing it
 touches nothing else, which is what you want for a wiki that arrived from
-somewhere else under a name you wouldn't have picked — one cloned from Kahala as
+somewhere else under a name you wouldn't have picked — one cloned from Jamgraf Pro as
 `startupos` that should read *StartupOS*.
 
 The **address** is the wiki's identity: it is in every URL, it is the filename of
@@ -91,8 +91,8 @@ a location you choose and **Open** an external wiki file back in — from the
 or share.
 
 **Open takes any shape Jamgraf can write.** A `.wiki` save wraps a whole
-database; a **wiki bundle** — what *Push/Pull with Kahala* moves, and what
-Kahala's own export downloads — carries each page as an interchange snapshot and
+database; a **wiki bundle** — what *Push/Pull with Jamgraf Pro* moves, and what
+Jamgraf Pro's own export downloads — carries each page as an interchange snapshot and
 no database at all; **markdown** is one `.md` per page and nothing else. They
 are all zips (markdown can also be a plain folder), so Open reads what the file
 *is* rather than what it is called. A bundle opens as a new wiki carrying its
@@ -291,24 +291,32 @@ existing ones are updated (and versioned) in place, and nothing local is deleted
 Hierarchy travels by slug because integer page ids are local — the same page is a
 different number in every wiki.
 
-### Sync with Kahala
+### Sync with Jamgraf Pro
 
-Kahala is the shared, server-side half of the same wiki. A local wiki can be
-**linked** to one there, then **pushed** up or **pulled** down; a remote wiki can
-be **cloned** into a new local one. It's all in the *Kahala* pane.
+Jamgraf Pro (formerly Kahala) is the shared, server-side half of the same wiki. A
+local wiki can be **linked** to one there, then **pushed** up or **pulled** down; a
+remote wiki can be **cloned** into a new local one. It's all under *Sync with
+Jamgraf Pro* in the wiki menu.
+
+**Linking fetches nothing, and neither does signing in.** A link only records the
+address on this machine; pull (or clone) is what brings pages down. So the pane
+says when each linked wiki was last pulled and pushed, and says **never pulled**
+outright for one nothing has arrived in yet — an empty wiki there means "not
+fetched", not "the remote is empty". A link made before Jamgraf kept this record
+says *no pull on record* instead, since it may well have been pulled.
 
 Only content travels — pages, hierarchy, elements, templates and images. Tenancy
 and permissions are the server's and are re-attached there; embeddings are
 regenerated on arrival rather than shipped.
 
 **Push and pull both merge, and neither deletes.** A push adds and updates pages
-on Kahala and removes nothing there; a pull does the same here. So a page you
-deleted locally is still on Kahala afterwards, and the next pull brings it back.
+on Jamgraf Pro and removes nothing there; a pull does the same here. So a page you
+deleted locally is still on Jamgraf Pro afterwards, and the next pull brings it back.
 Removing a page from both is a deliberate act on both.
 
-The wiki has to already exist on Kahala — a push won't create it, because
-creating one there is a browser form tied to your Kahala session rather than
-something the app's token can reach. *Open Kahala…* takes you to the page where
+The wiki has to already exist on Jamgraf Pro — a push won't create it, because
+creating one there is a browser form tied to your Jamgraf Pro session rather than
+something the app's token can reach. *Open Jamgraf Pro…* takes you to the page where
 you make one.
 
 Only what changed travels — a few kilobytes rather than the whole wiki — and
@@ -321,7 +329,7 @@ merged rather than claiming it was refused: nothing is ever deleted, every page
 that arrived is an ordinary page with its history, and running the same transfer
 again finishes the job.
 
-Signing in uses Kahala's own sign-in page — OpenID Connect with PKCE, no client
+Signing in uses Jamgraf Pro's own sign-in page — OpenID Connect with PKCE, no client
 secret, and the callback comes back to Jamgraf's own loopback port. In the
 desktop app it opens in your **web browser** rather than inside Jamgraf's window,
 so you get your usual session, your password manager and whatever second factor
@@ -424,7 +432,7 @@ are worth knowing before you install:
 * **Updates come from pip** (`pip install -U jamgraf`), not from inside the app:
   self-update swaps a signature-verified `.app` bundle, and there isn't one here.
 
-Kahala sign-in works: the refresh token goes to the **Windows Credential
+Jamgraf Pro sign-in works: the refresh token goes to the **Windows Credential
 Manager**, the counterpart of the Keychain on macOS and for the same reason — it
 must not live in the wiki file, which is what "Save wiki" exports. `jamgraf://`
 deep links are macOS-only. Full detail, including what is and isn't verified yet:

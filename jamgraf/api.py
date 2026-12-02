@@ -349,7 +349,7 @@ class ShareAuthMiddleware:
             return await self._deny(
                 scope, receive, send, 403,
                 "That request didn't come from Jamgraf's own pages, and the "
-                "Kahala controls can send a wiki off this machine, so it was "
+                "Jamgraf Pro controls can send a wiki off this machine, so it was "
                 "refused.")
 
         # Headers matter here: a tunnel reaches us over loopback, so address alone
@@ -883,7 +883,7 @@ def kahala_callback(request: Request, code: str = "", state: str = "",
     """
     external = kahalaauth.is_external(state)
     if error:
-        why = f"Kahala's sign-in returned: {error_description or error}"
+        why = f"The sign-in server returned: {error_description or error}"
         return (_kahala_done_page(request, False, why) if external
                 else _kahala_back("", error=why))
 
