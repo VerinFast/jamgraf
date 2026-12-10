@@ -308,7 +308,9 @@ address on this machine; pull (or clone) is what brings pages down. So the pane
 says when each linked wiki was last pulled and pushed, and says **never pulled**
 outright for one nothing has arrived in yet — an empty wiki there means "not
 fetched", not "the remote is empty". A link made before Jamgraf kept this record
-says *no pull on record* instead, since it may well have been pulled.
+says *no pull on record* instead, since it may well have been pulled. A transfer
+that started and never reported back (still running, or Jamgraf stopped
+mid-way) is shown as exactly that, since it may have landed.
 
 Only content travels — pages, hierarchy, elements, templates and images. Tenancy
 and permissions are the server's and are re-attached there; embeddings are

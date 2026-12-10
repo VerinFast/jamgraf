@@ -266,3 +266,80 @@ def test_the_table_of_links_shows_pushes_too(wiki, monkeypatch):
     text = " ".join(_visible(_pane(monkeypatch)).split())
     assert "pushed just now" in text, "a push is hidden from the overview"
     assert "never pushed" in text
+
+
+# --- review follow-ups ----------------------------------------------------------
+
+
+def test_a_transfer_is_marked_before_any_data_moves(wiki, monkeypatch):
+    wikis.set_link("main", *REMOTE)
+    seen = {}
+
+    def pull(slug, full=False):
+        seen["during"] = wikis.get_link(slug).get("pull_started")
+        return {"ok": True}
+    monkeypatch.setattr(kahala, "_pull", pull)
+    kahala.pull("main")
+    lk = wikis.get_link("main")
+    assert seen["during"], "no mark was down while the data moved"
+    assert lk["last_pull"] and "pull_started" not in lk
+
+
+@pytest.mark.parametrize("outcome", ["refused", "raised"])
+def test_a_transfer_that_failed_leaves_no_mark(wiki, monkeypatch, outcome):
+    wikis.set_link("main", *REMOTE)
+
+    def push(slug, full=False):
+        if outcome == "raised":
+            raise RuntimeError("boom")
+        return {"ok": False, "error": "no"}
+    monkeypatch.setattr(kahala, "_push", push)
+    try:
+        kahala.push("main")
+    except RuntimeError:
+        pass
+    lk = wikis.get_link("main")
+    assert "push_started" not in lk and "last_push" not in lk
+
+
+def test_a_transfer_that_never_reported_back_is_not_called_never(wiki, monkeypatch):
+    """The process stopped between moving the data and writing it down."""
+    wikis.set_link("main", *REMOTE)
+    wikis.begin_sync("main", "pull", *REMOTE)
+    wikis.begin_sync("main", "push", *REMOTE)
+    st = kahala.status("main")
+    assert st["pull_started"] and st["push_started"]
+    html = _pane(monkeypatch)
+    history = html.split('id="kahala-history"')[1].split("</p>")[0]
+    assert "Never pulled" not in history and "Never pushed" not in history
+    assert "hasn't reported back" in history
+
+
+def test_another_process_writing_the_registry_is_waited_for(wiki, tmp_path):
+    """The MCP server is a separate process with its own copy of every lock
+    but the file one: without it, whichever saved second erased the other."""
+    import os
+    import subprocess
+    import sys
+    import textwrap
+    wikis.set_link("main", *REMOTE)
+    child = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
+        import sys, time
+        from pathlib import Path
+        from jamgraf import config
+        config.DATA_DIR = Path({str(tmp_path)!r})
+        from jamgraf import wikis
+        with wikis._registry():
+            reg = wikis._load()
+            print("held", flush=True)
+            time.sleep(0.8)
+            reg["from_the_other_process"] = True
+            wikis._save(reg)
+        """)], stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "JAMGRAF_DATA": str(tmp_path)})
+    assert child.stdout.readline().strip() == "held"
+    assert wikis.record_sync("main", "pull", *REMOTE)
+    child.wait(20)
+    reg = wikis._load()
+    assert reg.get("from_the_other_process"), "our save erased the other process's"
+    assert wikis.get_link("main").get("last_pull"), "the other process erased ours"
