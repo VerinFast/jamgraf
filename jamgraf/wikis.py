@@ -375,7 +375,7 @@ _UNSET = object()
 
 
 def set_link(slug: str, base_url: str, remote: str, workspace: str = "",
-             expect=_UNSET) -> bool:
+             expect=_UNSET, issuer: str = "") -> bool:
     """Link ``slug`` to the wiki ``remote`` on the Kahala at ``base_url``.
 
     Stamps ``linked_at``, and keeps the sync history only when the link still
@@ -397,8 +397,14 @@ def set_link(slug: str, base_url: str, remote: str, workspace: str = "",
     ``expect`` is the link (as `get_link` returned it, or None) the caller read
     before a slow step; if it has changed since, nothing is written and False
     comes back -- so an older request finishing last can't undo a newer one.
+
+    ``issuer`` is the sign-in server this link's Jamgraf Pro uses (#95), when
+    it is known -- advertised by the server or configured. Not part of what
+    the link *names*, so it never resets the history; a re-save that doesn't
+    say keeps the one recorded for the same address.
     """
     base_url = base_url.rstrip("/")
+    issuer = (issuer or "").rstrip("/")
     with _lock:
         reg = _load()
         for w in reg["wikis"]:
@@ -415,6 +421,10 @@ def set_link(slug: str, base_url: str, remote: str, workspace: str = "",
                 link = {"base_url": base_url, "remote": remote}
                 if workspace:
                     link["workspace"] = workspace
+                if not issuer and old.get("base_url") == base_url:
+                    issuer = old.get("issuer", "")
+                if issuer:
+                    link["issuer"] = issuer
                 if not same and not unknown:
                     link["linked_at"] = _now()
                 elif same and old.get("linked_at"):

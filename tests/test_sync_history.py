@@ -48,7 +48,7 @@ def _pane(monkeypatch, wiki_slug="main") -> str:
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: True)
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         out = client.get(f"/kahala?wiki={wiki_slug}")
     assert out.status_code == 200
@@ -203,7 +203,7 @@ def test_the_pane_says_jamgraf_pro_not_kahala(wiki, monkeypatch, state):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: state != "signed-out")
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: state != "signed-out")
     if state == "linked":
         kahala.link("main", *REMOTE)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:

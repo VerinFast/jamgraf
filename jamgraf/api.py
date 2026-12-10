@@ -852,7 +852,7 @@ def kahala_pane(request: Request, wiki: str = "", ok: str = "", error: str = "")
 
 
 @app.get("/kahala/signin")
-def kahala_signin(wiki: str = "", shell: str = ""):
+def kahala_signin(wiki: str = "", shell: str = "", base: str = ""):
     """Start a sign-in. Returns the authorize URL as JSON, or redirects to it.
 
     The desktop shell asks for `shell=desktop` and opens the URL in the SYSTEM
@@ -865,11 +865,16 @@ def kahala_signin(wiki: str = "", shell: str = ""):
     Either way the code comes back to /kahala/callback on this same loopback
     port, which this process serves, so it does not matter which browser made
     the request.
+
+    Which sign-in is the wiki's own (#95): its link's server, or ``base`` when
+    the person is linking to an address that needs a different one. Never an
+    issuer from the query string -- that is resolved here, from the address.
     """
     desktop = shell == "desktop"
     try:
         url, _state = kahalaauth.begin(
-            next_url=f"/kahala?wiki={quote(wiki)}", external=desktop)
+            next_url=f"/kahala?wiki={quote(wiki)}", external=desktop,
+            iss=kahala.signin_issuer(wiki, base))
     except ValueError as exc:
         if desktop:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
@@ -880,14 +885,22 @@ def kahala_signin(wiki: str = "", shell: str = ""):
 
 
 @app.get("/kahala/state")
-def kahala_state(wiki: str = ""):
+def kahala_state(wiki: str = "", base: str = ""):
     """Whether we are signed in — polled by the pane while a sign-in is open.
 
     The desktop sign-in finishes in another application, so this window has no
     event to react to. Rather than leave a stale "you aren't signed in" on
     screen until someone reloads, the pane asks."""
     slug = wiki if wikis.exists(wiki) else db.active_wiki()
-    return JSONResponse({"signed_in": kahala.status(slug)["signed_in"]})
+    if not base:
+        return JSONResponse({"signed_in": kahala.status(slug)["signed_in"]})
+    # A sign-in the picker started for an address on another sign-in server
+    # (#95): ask about that one, or the poll never sees it finish.
+    try:
+        iss = kahala.signin_issuer(slug, base)
+    except ValueError:
+        return JSONResponse({"signed_in": False})
+    return JSONResponse({"signed_in": kahalaauth.signed_in(iss)})
 
 
 @app.get("/kahala/callback", response_class=HTMLResponse)
@@ -925,7 +938,8 @@ def _kahala_done_page(request: Request, ok: bool, why: str):
 
 @app.post("/kahala/signout")
 def kahala_signout(wiki: str = Form("")):
-    kahalaauth.sign_out()
+    slug = wiki if wikis.exists(wiki) else db.active_wiki()
+    kahalaauth.sign_out(kahala.status(slug)["issuer"])
     return _kahala_back(wiki, ok="Signed out. Your wikis are untouched.")
 
 

@@ -61,6 +61,12 @@ def _no_network_by_default(monkeypatch):
         raise httpx.ConnectError("network disabled in tests")
 
     monkeypatch.setattr(httpx, "Client", refuse)
+    # Asking a server which sign-in it uses (#95) is its own token-less GET;
+    # tests that count or inspect requests are about something else, so it
+    # answers "nothing advertised" -- the pre-#95 behaviour -- unless a test
+    # restores the real one (tests/test_per_link_issuer.py does).
+    monkeypatch.setattr(kahalaauth, "advertised_issuer",
+                        lambda base, cached_only=False: "")
     return real
 
 
@@ -85,7 +91,7 @@ def http(monkeypatch, _no_network_by_default):
 
 
 def _signed_in(monkeypatch):
-    monkeypatch.setattr(kahalaauth, "access_token", lambda: "test-access-token")
+    monkeypatch.setattr(kahalaauth, "access_token", lambda *a, **k: "test-access-token")
 
 
 def _bundle_of(slug: str) -> bytes:
@@ -421,7 +427,7 @@ def test_unlink_forgets_only_the_link(wiki):
 
 
 def test_status_reports_without_touching_the_network(wiki, monkeypatch):
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: False)
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: False)
     out = kahala.status("main")
     assert out["linked"] is False and out["signed_in"] is False
     kahala.link("main", "https://kahala.example", "remote-wiki")
@@ -668,7 +674,7 @@ def test_push_and_pull_refuse_before_the_network_when_not_linked(wiki):
 
 def test_they_refuse_when_signed_out(wiki, monkeypatch):
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
-    monkeypatch.setattr(kahalaauth, "access_token", lambda: None)
+    monkeypatch.setattr(kahalaauth, "access_token", lambda *a, **k: None)
     assert "signed in" in kahala.push("main")["error"]
 
 
@@ -705,7 +711,7 @@ def test_the_kahala_pane_renders_in_every_state(wiki, monkeypatch):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: True)
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         out = client.get("/kahala")
         assert out.status_code == 200
@@ -731,7 +737,7 @@ def test_signing_in_does_not_bring_the_old_error_banner_back(wiki, monkeypatch):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: False)
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: False)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         out = client.get("/kahala?error=You+aren%27t+signed+in+to+Kahala.")
         assert out.status_code == 200
@@ -1093,10 +1099,10 @@ def test_the_pane_polls_rather_than_leaving_a_stale_answer(wiki, monkeypatch):
     """The desktop sign-in ends elsewhere, so this window gets no event."""
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: False)
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: False)
     with _client(app) as client:
         assert client.get("/kahala/state?wiki=main").json()["signed_in"] is False
-        monkeypatch.setattr(kahalaauth, "signed_in", lambda: True)
+        monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
         assert client.get("/kahala/state?wiki=main").json()["signed_in"] is True
 
 
@@ -1144,7 +1150,7 @@ def test_the_pane_offers_to_create_the_wiki_and_the_way_by_hand(wiki,
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: True)
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         body = client.get("/kahala?wiki=main").text
@@ -1247,11 +1253,12 @@ def test_the_pane_names_the_sign_in_server(wiki, monkeypatch):
     from jamgraf.api import app
 
     monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: True)
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         body = client.get("/kahala").text
     assert "https://kc.example/realms/gp" in body
-    assert "One sign-in per install" in body
+    # #95: no longer "one sign-in per install" -- say what is true instead.
+    assert "signs in to that one separately" in body
 
 
 # --- report what the server said, then interpret ------------------------------

@@ -1366,7 +1366,10 @@ def kahala_status() -> dict:
     so an empty wiki here says nothing about whether the remote is empty.
     `workspace` is the Jamgraf Pro workspace the link lands in; empty means the
     link predates that record, and push/pull refuse it while the account is in
-    more than one workspace rather than guess which."""
+    more than one workspace rather than guess which. `issuer` is the sign-in
+    server this link's Jamgraf Pro uses -- each link has its own, so
+    `signed_in` is about that one; `issuer_is_default` says whether it is the
+    install-wide sign-in."""
     active = _require_wiki()
     return kahala.status(active)
 

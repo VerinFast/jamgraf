@@ -287,7 +287,7 @@ def _pane(monkeypatch, signed_in=True, wiki_slug="main"):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: signed_in)
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: signed_in)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         out = client.get(f"/kahala?wiki={wiki_slug}")
     assert out.status_code == 200

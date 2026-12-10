@@ -6,7 +6,7 @@
 > are `/kahala/*`, the MCP tools are
 > `kahala_status` / `kahala_push` / `kahala_pull`, the link lives under a
 > `kahala` key in `wikis.json`, and the config keys are `kahala_issuer` /
-> `kahala_client_id`. Those are addresses other things hold — agents' tool
+> `kahala_issuers` / `kahala_client_id`. Those are addresses other things hold — agents' tool
 > allow-lists, bookmarks, existing registries — so, as with rule 13, they keep
 > their value. Everything a person reads says **Jamgraf Pro** (issue #116), and
 > so does the prose below; this file keeps its name so links to it still work.
@@ -223,19 +223,49 @@ If recording the stamp fails after a transfer succeeded, the transfer is still
 reported as a success with a note — failing it would invite a retry of a push
 that worked.
 
-## One sign-in per install
+## Each link signs in to its own server
 
-The sign-in is app-global and keyed by **issuer** (`kahala:{issuer}` in the
-Keychain), while a *link* is per wiki and carries its own base URL. So every
-linked wiki uses the same identity, and a Jamgraf Pro on a different sign-in server
-needs `kahala_issuer` changed in `app_config.json` and a fresh sign-in.
+A link is per wiki and names its own Jamgraf Pro, so it also names that
+server's **sign-in** (issue #95): choosing where to push would otherwise come
+with "but only as the one identity this install has". Sign-ins are kept by
+**issuer** (`kahala:{issuer}` in the credential store), so several live side by
+side, and every function in `kahalaauth` takes the issuer it is about.
 
-That asymmetry is a real gap — if you choose which Jamgraf Pro to push to, you should
-choose which one you are signed in to — and the pane now at least *names* the
-server rather than saying "Signed in." with nothing to check it against. The
-Keychain already keys by issuer, so several identities can coexist; what is
-missing is carrying the issuer on the link and threading it through
-`kahalaauth`.
+Which sign-in a Jamgraf Pro address needs, most specific first
+(`kahala.issuer_for`):
+
+1. **`kahala_issuers`** in `app_config.json` — `{address: issuer}`, for a server
+   that doesn't say, or to override one that does.
+2. **What the link recorded** when it was made.
+3. **What the server advertises** — RFC 9728 protected-resource metadata,
+   `/.well-known/oauth-protected-resource`, whose `authorization_servers` names
+   its realm. Jamgraf Pro serves it unauthenticated (good-place #1243). It is
+   believed only if its `resource` is on the address asked and its issuer is
+   https, and a redirect (what a server that predates it answers) is "nothing
+   advertised", never followed. Asked only on actions that go to the network
+   anyway — linking, cloning, listing a server's wikis — never on a page render.
+4. **The install-wide `kahala_issuer`** — what every link used before, so a
+   link made then keeps working unchanged.
+
+The guarantee that matters: **a token minted by one realm is only ever sent to
+a Jamgraf Pro whose link names that realm.** Before this, the one token went
+to every linked server. Push and pull use the link's recorded or configured
+issuer without asking the server again; a link made before #95 keeps the
+install-wide sign-in until it is linked again.
+
+The pane's Account section is about the wiki being viewed: it names that
+link's sign-in server, says whether that is the install-wide one, and signs in
+or out of that one only. When the address typed into the link form needs a
+sign-in the account doesn't have, the wiki picker offers that one by name.
+`/kahala/signin` is a GET, which the same-origin check doesn't cover, so an
+address it is given that this install hasn't used is never *asked* from there —
+only the picker's POST, behind its "List wikis on …" confirmation, discovers a
+new address. Otherwise it would be a second route fetching a caller-chosen
+address (rule 10).
+
+What is still install-wide: `kahala_client_id`. Every realm so far registers
+the same public client (`good-place-waikiki`); a realm that names it otherwise
+would need that per server too.
 
 ## Creating the wiki there, and finding the ones that exist
 
@@ -438,12 +468,13 @@ so a human and an agent get the same transfer, the same gates and the same words
 
 ## Configuration
 
-All three default to the hosted Jamgraf Pro and are overridable in
+These default to the hosted Jamgraf Pro and are overridable in
 `app_config.json` for another deployment:
 
 | Key | Default |
 |---|---|
 | `kahala_issuer` | `https://delegate.verinfast.com/kc/realms/good-place` |
+| `kahala_issuers` | none — `{"https://pro.example": "https://kc.example/realms/x"}` names the sign-in server for one Jamgraf Pro (#95) |
 | `kahala_client_id` | `good-place-waikiki` |
 | `kahala_base_url` | `https://jamgraf.verinfast.com` (only prefills the link form) |
 
