@@ -10,6 +10,7 @@ each call so the web app and the (separate-process) MCP server always agree.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -22,6 +23,61 @@ from pathlib import Path
 from . import config, db, render, structure
 
 _lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _registry():
+    """Hold ``wikis.json`` for one read-modify-write.
+
+    Two locks, because two kinds of writer share the file. ``_lock`` orders
+    this process's threads; the file lock orders *processes* -- the app and
+    the MCP server Claude starts are separate ones, and each loads the whole
+    registry, changes one entry and writes it all back. With only the thread
+    lock, whichever saved second wrote over the other's change: a sync stamp
+    gone, or a link the person had just replaced put back.
+
+    The lock is a separate file beside the registry, never ``wikis.json``
+    itself, which `_save` replaces by rename (and Windows will not rename a
+    file something holds open).
+    """
+    with _lock:
+        path = _registry_path().with_name("wikis.json.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            _hold(fd)
+            yield
+        finally:
+            try:
+                _release(fd)
+            finally:
+                os.close(fd)
+
+
+if os.name == "nt":                       # pragma: no cover - Windows only
+    import msvcrt
+
+    def _hold(fd: int) -> None:
+        # LK_LOCK retries for about ten seconds and then raises; a registry
+        # write takes milliseconds, so keep waiting rather than fail a save.
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError:
+                continue
+
+    def _release(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _hold(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _release(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _registry_path() -> Path:
@@ -97,7 +153,7 @@ def create_wiki(name: str) -> str:
     """Register a new wiki; returns its unique slug. The DB file is created
     lazily on first access (db.get_conn ensures the schema)."""
     base = slugify(name)
-    with _lock:
+    with _registry():
         reg = _load()
         existing = {w["slug"] for w in reg["wikis"]}
         slug, n = base, 2
@@ -127,7 +183,7 @@ def rename(slug: str, name: str) -> str:
     title = (name or "").strip()
     if not title:
         raise ValueError("A wiki needs a name")
-    with _lock:
+    with _registry():
         reg = _load()
         for w in reg["wikis"]:
             if w["slug"] == slug:
@@ -245,7 +301,7 @@ def change_slug(slug: str, new_slug: str) -> str:
                     if a.exists():
                         a.rename(b)
                         moved.append((a, b))
-                with _lock:
+                with _registry():
                     reg = _load()
                     for w in reg["wikis"]:
                         if w["slug"] == slug:
@@ -328,7 +384,7 @@ def delete_wiki(slug: str) -> bool:
                 f = Path(str(db_path(slug)) + suffix)
                 if f.exists():
                     f.unlink()
-            with _lock:
+            with _registry():
                 reg = _load()
                 reg["wikis"] = [w for w in reg["wikis"] if w["slug"] != slug]
                 if reg.get("default") == slug:
@@ -405,7 +461,7 @@ def set_link(slug: str, base_url: str, remote: str, workspace: str = "",
     """
     base_url = base_url.rstrip("/")
     issuer = (issuer or "").rstrip("/")
-    with _lock:
+    with _registry():
         reg = _load()
         for w in reg["wikis"]:
             if w["slug"] == slug:
@@ -442,7 +498,11 @@ def set_link(slug: str, base_url: str, remote: str, workspace: str = "",
 # "Linked" is a fact about this machine's configuration; these record that a
 # transfer actually *succeeded*, which is the thing a reader assumes "linked"
 # means (issue #101). Written only after the transfer reports ok.
-_SYNC_KEYS = ("last_pull", "last_push")
+# ``pull_started``/``push_started`` mark a transfer that began and has not yet
+# reported back. Cleared when it finishes either way, so one still present
+# means it is running -- or the process stopped between moving the data and
+# writing it down, which the pane must not call "never".
+_SYNC_KEYS = ("last_pull", "last_push", "pull_started", "push_started")
 
 
 def record_sync(slug: str, action: str, base_url: str | None = None,
@@ -458,7 +518,37 @@ def record_sync(slug: str, action: str, base_url: str | None = None,
     key = {"pull": "last_pull", "push": "last_push"}.get(action)
     if key is None:
         raise ValueError(f"not a sync action: {action!r}")
-    with _lock:
+    return _stamp_link(slug, base_url, remote, workspace, set_key=key,
+                       drop_key=f"{action}_started")
+
+
+def begin_sync(slug: str, action: str, base_url: str, remote: str,
+               workspace: str = "") -> bool:
+    """Note that a ``pull`` or ``push`` is starting, before any data moves.
+
+    If the process stops after the transfer but before `record_sync`, this is
+    what is left: the pane says the transfer didn't report back and may have
+    landed, rather than "never pulled" about a wiki that was.
+    """
+    if action not in ("pull", "push"):
+        raise ValueError(f"not a sync action: {action!r}")
+    return _stamp_link(slug, base_url, remote, workspace,
+                       set_key=f"{action}_started")
+
+
+def end_sync(slug: str, action: str, base_url: str, remote: str,
+             workspace: str = "") -> bool:
+    """Clear `begin_sync`'s mark for a transfer that reported back failing."""
+    if action not in ("pull", "push"):
+        raise ValueError(f"not a sync action: {action!r}")
+    return _stamp_link(slug, base_url, remote, workspace,
+                       drop_key=f"{action}_started")
+
+
+def _stamp_link(slug: str, base_url: str | None, remote: str | None,
+                workspace: str = "", set_key: str = "",
+                drop_key: str = "") -> bool:
+    with _registry():
         reg = _load()
         for w in reg["wikis"]:
             lk = w.get("kahala")
@@ -468,7 +558,10 @@ def record_sync(slug: str, action: str, base_url: str | None = None,
                         or lk.get("remote") != remote
                         or lk.get("workspace", "") != workspace):
                     return False
-                lk[key] = _now()
+                if set_key:
+                    lk[set_key] = _now()
+                if drop_key:
+                    lk.pop(drop_key, None)
                 _save(reg)
                 return True
     return False
@@ -481,7 +574,7 @@ def _now() -> str:
 
 def clear_link(slug: str) -> bool:
     """Forget ``slug``'s link. Content is untouched on both sides."""
-    with _lock:
+    with _registry():
         reg = _load()
         for w in reg["wikis"]:
             if w["slug"] == slug and w.pop("kahala", None) is not None:
@@ -760,7 +853,7 @@ def import_from(src_path: str, name: str | None = None) -> str:
     if not db.is_wiki_db(src_path):
         raise ValueError("Not a Jamgraf wiki file (missing pages/settings tables)")
     base = slugify(display)
-    with _lock:
+    with _registry():
         reg = _load()
         existing = {w["slug"] for w in reg["wikis"]}
         slug, n = base, 2
@@ -1076,7 +1169,7 @@ def ensure_help_wiki() -> None:
     """Register the built-in Help wiki if missing. Idempotent; safe from both the
     web app and the (separate-process) MCP server."""
     slug = config.HELP_WIKI
-    with _lock:
+    with _registry():
         reg = _load()
         if any(w["slug"] == slug for w in reg["wikis"]):
             return
@@ -1091,7 +1184,7 @@ def ensure_initialized() -> None:
     seed the named wikis. Idempotent."""
     if _load()["wikis"]:
         return
-    with _lock:
+    with _registry():
         reg = _load()
         if reg["wikis"]:
             return

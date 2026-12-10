@@ -172,8 +172,16 @@
          "never pulled" outright -- that is the state that used to read as
          "synced, and the remote is empty". #}
       <p id="kahala-history">
+        {% if status.pull_started %}
+          <strong>A pull started
+          <span title="{{ status.pull_started }}">{{ status.pull_started | ago }}</span>
+          hasn't reported back.</strong> It may still be running, or Jamgraf may
+          have stopped after it landed. Pulling again is safe, because it only
+          merges.
+        {% endif %}
         {% if status.last_pull %}
           Last pulled <span title="{{ status.last_pull }}">{{ status.last_pull | ago }}</span>.
+        {% elif status.pull_started %}
         {% elif status.tracked %}
           <strong>Never pulled.</strong> Nothing has come down through this link
           since it was made
@@ -183,8 +191,14 @@
           No pull on record. This link was made before Jamgraf kept one, so it
           may have been pulled; pulling again is safe, because it only merges.
         {% endif %}
+        {% if status.push_started %}
+          <strong>A push started
+          <span title="{{ status.push_started }}">{{ status.push_started | ago }}</span>
+          hasn't reported back</strong>, so it may have landed.
+        {% endif %}
         {% if status.last_push %}
           Last pushed <span title="{{ status.last_push }}">{{ status.last_push | ago }}</span>.
+        {% elif status.push_started %}
         {% elif status.tracked %}
           Never pushed.
         {% endif %}
@@ -492,10 +506,16 @@
             <div class="muted wikistats">{{ lk.remote }} on {{ lk.base_url }}{% if lk.workspace %}
               in {{ lk.workspace }}{% endif %}
               ·
+              {% if lk.pull_started %}<strong>a pull hasn't reported back</strong> ·
+              {% endif %}
               {% if lk.last_pull %}pulled {{ lk.last_pull | ago }}
+              {% elif lk.pull_started %}
               {% elif lk.linked_at %}<strong>never pulled</strong>
               {% else %}no pull on record{% endif %}
+              {% if lk.push_started %}· <strong>a push hasn't reported back</strong>
+              {% endif %}
               {% if lk.last_push %}· pushed {{ lk.last_push | ago }}
+              {% elif lk.push_started %}
               {% elif lk.linked_at %}· never pushed{% endif %}
             </div></td>
           <td><a class="btn" href="/kahala?wiki={{ slug }}">Open</a></td>
