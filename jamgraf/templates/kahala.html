@@ -130,7 +130,24 @@
     {% endif %}
     {% if status.linked %}
       <p>Linked to <strong>{{ status.remote }}</strong> on
-        <code>{{ status.base_url }}</code>.</p>
+        <code>{{ status.base_url }}</code>{% if status.workspace %}, in the
+        workspace <strong>{{ status.workspace }}</strong>{% endif %}.</p>
+      {# A link made before Jamgraf recorded the workspace (#107) went to
+         whichever one the server defaulted to. Say so, and let it be chosen:
+         push and pull refuse it while the account is in more than one. #}
+      {% if not status.workspace %}
+        <form method="post" action="/kahala/link" class="addmodel"
+              id="kahala-set-workspace" hidden>
+          <p class="muted note">This link was made before Jamgraf recorded
+            which workspace it is in, and your account is in more than one, so
+            push and pull will wait until you choose.</p>
+          <input type="hidden" name="wiki" value="{{ subject }}">
+          <input type="hidden" name="base_url" value="{{ status.base_url }}">
+          <input type="hidden" name="remote" value="{{ status.remote }}">
+          <label>Workspace <select name="workspace" data-workspace></select></label>
+          <button class="btn" type="submit">Use this workspace</button>
+        </form>
+      {% endif %}
 
       {# "Linked" is configuration on this machine, not a claim about the
          remote. Say whether anything ever actually moved (issue #101), and say
@@ -230,6 +247,10 @@
           <input type="url" name="base_url" required data-remote-source
                  value="{{ suggest.base_url }}"
                  placeholder="https://jamgraf.verinfast.com"></label>
+        {# Shown once the account turns out to be in more than one workspace
+           (#107): the same wiki name can exist in each. #}
+        <label data-workspace-label hidden>Workspace
+          <select name="workspace" data-workspace></select></label>
         <label>Wiki name there
           <input type="text" name="remote" required list="kahala-remote-list"
                  value="{{ suggest.remote }}" placeholder="{{ subject }}"></label>
@@ -254,7 +275,8 @@
   <section class="settings" id="kahala-clone">
     <h2>Clone a wiki from Jamgraf Pro</h2>
     {% if status.signed_in %}
-    <div id="kahala-remote" data-base="{{ status.base_url or suggest.base_url }}">
+    <div id="kahala-remote" data-base="{{ status.base_url or suggest.base_url }}"
+         data-workspace="{{ status.workspace }}">
       <p class="muted" id="kahala-remote-state">Looking up the wikis you can
         see on <code>{{ status.base_url or suggest.base_url }}</code>…</p>
       <table class="modeltable" id="kahala-remote-table" hidden><tbody></tbody></table>
@@ -267,6 +289,8 @@
         <input type="url" name="base_url" required data-remote-source
                value="{{ status.base_url or suggest.base_url }}"
                placeholder="https://jamgraf.verinfast.com"></label>
+      <label data-workspace-label hidden>Workspace
+        <select name="workspace" data-workspace></select></label>
       <label>Wiki name there
         <input type="text" name="remote" required list="kahala-remote-list"
                placeholder="beaconlight"></label>
@@ -296,10 +320,11 @@
     function el(tag, text) { var e = document.createElement(tag);
       if (text != null) e.textContent = text; return e; }
 
-    function cloneForm(base, w) {
+    function cloneForm(base, w, workspace) {
       var f = el('form'); f.method = 'post'; f.action = '/kahala/clone';
       f.style.display = 'inline';
-      [['base_url', base], ['remote', w.slug], ['name', w.name]].forEach(function (kv) {
+      [['base_url', base], ['remote', w.slug], ['name', w.name],
+       ['workspace', workspace]].forEach(function (kv) {
         var i = el('input'); i.type = 'hidden'; i.name = kv[0]; i.value = kv[1];
         f.appendChild(i);
       });
@@ -315,12 +340,36 @@
       table.hidden = true; state.hidden = false; state.textContent = text;
     }
 
-    function load(base, confirmed) {
+    var base = box.getAttribute('data-base');
+    var chosen = box.getAttribute('data-workspace') || '';
+
+    // The workspace choosers (#107): filled from the answer, shown only when
+    // the account is in more than one, and kept on the one being listed.
+    function workspaces(all, current) {
+      var many = all && all.length > 1;
+      document.querySelectorAll('select[data-workspace]').forEach(function (sel) {
+        sel.textContent = '';
+        (all || []).forEach(function (w) {
+          var o = el('option', w); o.value = w; o.selected = (w === current);
+          sel.appendChild(o);
+        });
+        sel.disabled = !many;
+      });
+      document.querySelectorAll('[data-workspace-label]').forEach(function (l) {
+        l.hidden = !many;
+      });
+      var fix = document.getElementById('kahala-set-workspace');
+      if (fix) fix.hidden = !many;
+    }
+
+    function load(address, confirmed) {
       var mine = ++latest;
+      base = address;
       if (!base) { clear('Enter a Jamgraf Pro address to see its wikis.'); return; }
       clear('Looking up the wikis you can see on ' + base + '…');
       var form = {base_url: base};
       if (confirmed) form.confirm = '1';
+      if (chosen) form.workspace = chosen;
       fetch('/kahala/remote-wikis', {method: 'POST',
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: new URLSearchParams(form)})
@@ -340,6 +389,8 @@
             return;
           }
           if (!d.ok) { state.textContent = d.error; return; }
+          if (d.tenant) chosen = d.tenant;
+          workspaces(d.workspaces, chosen);
           // WHERE these come from: the workspace (tenant) the server resolved
           // for this account, so a link never lands somewhere unannounced.
           state.textContent = d.wikis.length
@@ -355,7 +406,7 @@
               a.className = 'btn'; a.href = '/kahala?wiki=' + encodeURIComponent(w.linked_to);
               act.appendChild(a);
             } else {
-              act.appendChild(cloneForm(d.base_url, w));
+              act.appendChild(cloneForm(d.base_url, w, d.tenant));
             }
             tr.appendChild(name); tr.appendChild(act); body.appendChild(tr);
           });
@@ -366,9 +417,12 @@
         });
     }
 
-    load(box.getAttribute('data-base'));
+    load(base);
     document.querySelectorAll('[data-remote-source]').forEach(function (input) {
       input.addEventListener('change', function () { load(input.value.trim()); });
+    });
+    document.querySelectorAll('select[data-workspace]').forEach(function (sel) {
+      sel.addEventListener('change', function () { chosen = sel.value; load(base); });
     });
   })();
   </script>
@@ -383,7 +437,8 @@
       {% for slug, lk in others %}
         <tr>
           <td><strong>{{ slug }}</strong>
-            <div class="muted wikistats">{{ lk.remote }} on {{ lk.base_url }}
+            <div class="muted wikistats">{{ lk.remote }} on {{ lk.base_url }}{% if lk.workspace %}
+              in {{ lk.workspace }}{% endif %}
               ·
               {% if lk.last_pull %}pulled {{ lk.last_pull | ago }}
               {% elif lk.linked_at %}<strong>never pulled</strong>

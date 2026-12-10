@@ -371,7 +371,7 @@ def get_link(slug: str) -> dict | None:
     return None
 
 
-def set_link(slug: str, base_url: str, remote: str) -> bool:
+def set_link(slug: str, base_url: str, remote: str, workspace: str = "") -> bool:
     """Link ``slug`` to the wiki ``remote`` on the Kahala at ``base_url``.
 
     Stamps ``linked_at``, and keeps the sync history only when the link still
@@ -383,6 +383,12 @@ def set_link(slug: str, base_url: str, remote: str) -> bool:
     ``linked_at``: stamping one now would mark it tracked, and a tracked link
     with no ``last_pull`` reads "never pulled" about a wiki that may have been
     pulled for months.
+
+    ``workspace`` is part of what the link names (#107): the same wiki name in
+    another workspace is another wiki. A link made before workspaces were
+    recorded pointed at whichever one the server defaulted to, which nobody can
+    now say -- so choosing one for it keeps the link untracked and drops its
+    history ("no record") rather than claiming either "never" or "synced".
     """
     base_url = base_url.rstrip("/")
     with _lock:
@@ -390,12 +396,17 @@ def set_link(slug: str, base_url: str, remote: str) -> bool:
         for w in reg["wikis"]:
             if w["slug"] == slug:
                 old = w.get("kahala") if isinstance(w.get("kahala"), dict) else {}
-                same = (old.get("base_url") == base_url
-                        and old.get("remote") == remote)
+                was = old.get("workspace", "")
+                same_wiki = (old.get("base_url") == base_url
+                             and old.get("remote") == remote)
+                same = same_wiki and was == workspace
+                unknown = same_wiki and not was and bool(workspace)
                 link = {"base_url": base_url, "remote": remote}
-                if not same:
+                if workspace:
+                    link["workspace"] = workspace
+                if not same and not unknown:
                     link["linked_at"] = _now()
-                elif old.get("linked_at"):
+                elif same and old.get("linked_at"):
                     link["linked_at"] = old["linked_at"]
                 if same:
                     for key in _SYNC_KEYS:
@@ -414,7 +425,7 @@ _SYNC_KEYS = ("last_pull", "last_push")
 
 
 def record_sync(slug: str, action: str, base_url: str | None = None,
-                remote: str | None = None) -> bool:
+                remote: str | None = None, workspace: str = "") -> bool:
     """Note that a ``pull`` or ``push`` of ``slug`` just succeeded.
 
     A no-op for a wiki that isn't linked (or no longer is): the stamp belongs to
@@ -433,7 +444,8 @@ def record_sync(slug: str, action: str, base_url: str | None = None,
             if w["slug"] == slug and isinstance(lk, dict):
                 if base_url is not None and (
                         lk.get("base_url") != base_url.rstrip("/")
-                        or lk.get("remote") != remote):
+                        or lk.get("remote") != remote
+                        or lk.get("workspace", "") != workspace):
                     return False
                 lk[key] = _now()
                 _save(reg)
