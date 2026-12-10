@@ -107,7 +107,38 @@ def _make_md(allow_html: bool) -> "MarkdownIt":
     md.use(anchors_plugin, min_level=1, max_level=3, slug_func=_slugify,
            permalink=True, permalinkSymbol="#")
     md.validateLink = _valid_link  # allow file:/mailto:/data: (block js:) on a local wiki
+    md.core.ruler.push("md_table_ids", _table_ids)
     return md
+
+
+def _table_ids(state) -> None:
+    """Stamp each editable table with where its source is (issue #78).
+
+    ``env["md_tables"]`` is {rev: [source line, ...]} for the page's own
+    top-level tables (`edits.md_tables`). A rendered table is matched by the
+    hash of its text, never by counting: raw-HTML tables, transcluded pages and
+    custom elements all shift a count, and a shifted count is a pencil that
+    edits a different table than the one it sits on. A table whose text changed
+    on the way to the page (a property expanded inside a cell) matches nothing
+    and gets no pencil -- the honest answer, since its source isn't what is
+    drawn.
+    """
+    known = (state.env or {}).get("md_tables") if isinstance(state.env, dict) else None
+    if not known:
+        return
+    from .edits import table_rev
+    lines = state.src.split("\n")
+    seen: dict[str, int] = {}
+    for tok in state.tokens:
+        if tok.type != "table_open" or tok.level != 0 or not tok.map:
+            continue
+        rev = table_rev(lines[tok.map[0]:tok.map[1]])
+        where = known.get(rev) or []
+        n = seen.get(rev, 0)
+        seen[rev] = n + 1
+        if n < len(where):
+            tok.attrSet("data-md-line", str(where[n]))
+            tok.attrSet("data-md-rev", rev)
 
 
 _md = _make_md(False)          # default: raw HTML escaped
@@ -393,11 +424,14 @@ def section_span_for_slug(markdown: str, slug: str) -> tuple[int, int] | None:
     return (start, end)
 
 
-def render_markdown(markdown: str, resolver=None, allow_html: bool = False) -> str:
+def render_markdown(markdown: str, resolver=None, allow_html: bool = False,
+                    tables: dict | None = None) -> str:
     """Render markdown to HTML. `allow_html` (per-wiki opt-in) passes raw HTML
-    through; otherwise raw HTML is escaped."""
+    through; otherwise raw HTML is escaped. `tables` marks the page's editable
+    tables (see `_table_ids`)."""
     md = _md_html if allow_html else _md
-    return linkify_wikilinks(_post_process(md.render(markdown or "")), resolver)
+    env = {"md_tables": tables} if tables else {}
+    return linkify_wikilinks(_post_process(md.render(markdown or "", env)), resolver)
 
 
 def render_inline(markdown: str, resolver=None, allow_html: bool = False) -> str:

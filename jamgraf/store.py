@@ -567,11 +567,71 @@ def _interpolate_props(text: str, local_meta: dict) -> str:
     return _PROP.sub(repl, text)
 
 
-def render_cell(markdown: str) -> str:
-    """Render one table cell's markdown for the active wiki (link-by-title and
-    the per-wiki HTML setting, as the page itself gets)."""
+def render_cell(markdown: str, page_markdown: str = "") -> str:
+    """Render one table cell for the active wiki exactly as the page draws it:
+    transclusions and {{properties}} expanded (from the page's own
+    frontmatter), link-by-title, and the per-wiki HTML setting."""
     allow_html = db.get_setting("allow_html", "1") == "1"
-    return render.render_inline(markdown, link_index().get, allow_html=allow_html)
+    meta, _tags, _body = structure.parse_frontmatter(page_markdown)
+    text = _interpolate_props(_expand_includes(markdown), meta)
+    return render.render_inline(text, link_index().get, allow_html=allow_html)
+
+
+# --- the view-mode cell editor (issue #78) -------------------------------------
+
+
+def _editable_page(slug: str) -> dict:
+    page = get_page(slug)
+    if not page:
+        raise LookupError("Page not found")
+    if page.get("deleted_at"):
+        # update_page would quietly restore it (_set_body clears deleted_at):
+        # editing a cell is not a way out of the bin.
+        raise ValueError("This page is in the Trash. Restore it before "
+                         "editing its tables.")
+    return page
+
+
+def table_cell_source(slug: str, line: int, rev: str, row: int, col: int) -> str:
+    """The markdown of one cell, for the inline editor to start from."""
+    page = _editable_page(slug)
+    return edits.get_table_cell(page["markdown"], line, rev, row, col)
+
+
+def edit_table_cell(slug: str, line: int, rev: str, row: int, col: int,
+                    value: str, old: str) -> dict:
+    """Replace one cell, checked and written as one unit.
+
+    The read, the check against ``old`` and ``rev``, and the write all happen
+    inside one transaction, whose ``BEGIN IMMEDIATE`` holds the write lock --
+    so two saves can't both build on the same snapshot and have the later
+    silently erase the earlier.
+
+    Returns {"value", "html", "rev", "note"}. Once the write has committed it is
+    reported as saved even if derived work afterwards fails (re-indexing for
+    search runs after the commit): saying "failed" about an edit that landed
+    puts the old text back on screen over the new text in the page.
+    """
+    committed: list[bool] = []
+    try:
+        with db.transaction():
+            # Registered first, so it runs first after the COMMIT -- before
+            # anything that might raise.
+            db.after_commit(committed.append, True)
+            page = _editable_page(slug)
+            new_md, new_rev = edits.set_table_cell(
+                page["markdown"], line, rev, row, col, value, old)
+            if new_md != page["markdown"]:
+                update_page(slug, page["title"], new_md, author="human")
+        note = ""
+    except Exception as exc:
+        if not committed:        # refused, or failed before anything landed
+            raise
+        note = (f"Saved. Updating the search index afterwards failed "
+                f"({type(exc).__name__}); it catches up on the next save.")
+    shown = edits.get_table_cell(new_md, line, new_rev, row, col) if new_rev else value
+    return {"value": shown, "html": render_cell(shown, new_md), "rev": new_rev,
+            "note": note}
 
 
 def render_html(markdown: str) -> str:
@@ -590,7 +650,13 @@ def render_html(markdown: str) -> str:
             # Same resolver the prose uses, so element fields get link-by-title
             # resolution (and survive renames) rather than a client-side guess.
             body, slots = elements.expand(body, reg, link_index().get)
-    html = render.render_markdown(body, link_index().get, allow_html=allow_html)
+    # Which tables the view-mode pencil may edit, by the hash of their source.
+    tables: dict[str, list[int]] = {}
+    if "|" in markdown:
+        for t in edits.md_tables(markdown):
+            tables.setdefault(t["rev"], []).append(t["line"])
+    html = render.render_markdown(body, link_index().get, allow_html=allow_html,
+                                  tables=tables)
     if slots:
         html, used = elements.fill(html, slots)
         html += elements.defs_script(used)

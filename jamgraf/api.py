@@ -1131,13 +1131,21 @@ def elements_delete(slug: str):
 
 
 class TableCell(BaseModel):
-    table: int
+    # Where the table's source starts and a hash of it, both stamped on the
+    # rendered table (`render._table_ids`), plus the cell's text as the editor
+    # was handed it. Optional only so a tab opened before #78 gets a sentence
+    # instead of a 422: its editor sent the cell's *rendered* text and none of
+    # these, and that request is refused rather than written over the source.
+    line: int | None = None
+    rev: str | None = None
     row: int
     col: int
     value: str
-    # The cell's text as the editor was handed it. Optional only so an older
-    # page still open in a tab keeps working; the current editor always sends it.
     old: str | None = None
+
+
+_RELOAD_FOR_CELLS = ("This page was opened before Jamgraf could edit table "
+                     "cells safely. Reload it and try again; nothing was saved.")
 
 
 @app.get("/wiki/{slug}/section", response_class=HTMLResponse)
@@ -1167,32 +1175,29 @@ def section_save(slug: str, anchor: str = Form(...), markdown: str = Form(...)):
 
 
 @app.get("/wiki/{slug}/table-cell")
-def table_cell_source(slug: str, table: int, row: int, col: int):
+def table_cell_source(slug: str, line: int, rev: str, row: int, col: int):
     """A cell's markdown, for the inline editor to start from (issue #78)."""
-    page = store.get_page(slug)
-    if not page:
-        raise HTTPException(404, "Page not found")
     try:
         return {"ok": True,
-                "value": edits.get_table_cell(page["markdown"], table, row, col)}
+                "value": store.table_cell_source(slug, line, rev, row, col)}
+    except LookupError:
+        raise HTTPException(404, "Page not found")
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
 
 
 @app.post("/wiki/{slug}/table-cell")
 def table_cell_edit(slug: str, body: TableCell):
-    page = store.get_page(slug)
-    if not page:
-        raise HTTPException(404, "Page not found")
+    if body.line is None or not body.rev or body.old is None:
+        return {"ok": False, "error": _RELOAD_FOR_CELLS}
     try:
-        new_md = edits.set_table_cell(page["markdown"], body.table, body.row,
-                                      body.col, body.value, expect=body.old)
+        out = store.edit_table_cell(slug, body.line, body.rev, body.row,
+                                    body.col, body.value, body.old)
+    except LookupError:
+        raise HTTPException(404, "Page not found")
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    if new_md != page["markdown"]:
-        store.update_page(slug, page["title"], new_md, author="human")
-    value = edits.get_table_cell(new_md, body.table, body.row, body.col)
-    return {"ok": True, "value": value, "html": store.render_cell(value)}
+    return {"ok": True, **out}
 
 
 class ChatIn(BaseModel):

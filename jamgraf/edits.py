@@ -85,96 +85,183 @@ def plan_replace_section(text: str, heading: str, new_markdown: str
     return (start, end, body)
 
 
-_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
-
-
+# --- table cells (the view-mode pencil; issue #78) ----------------------------
+#
 # A cell boundary is a pipe that is not escaped. `\|` is how GFM puts a pipe
 # *inside* a cell -- it is the separator in `[[Bull Kade\|Sheriff "Bull" Kade]]`
 # -- and splitting on it cut that link in two and shifted every later column,
-# so editing one cell wrote into its neighbour (issue #78). This is the rule
-# markdown-it's own table parser uses: only the character immediately before
-# the pipe counts.
+# so editing one cell wrote into its neighbour. The rule is the one OUR
+# renderer applies (markdown-it's escapedSplit): a pipe right after a backslash
+# is escaped, whatever came before that backslash. GFM's parity rule would be
+# more principled, but the editor has to agree with the page as it is drawn --
+# disagreeing is exactly the wrong-column bug. `test_table_cell_edit` pins the
+# two together.
 _CELL_BOUNDARY = re.compile(r"(?<!\\)\|")
 
 
-def _split_row(line: str) -> list[str]:
-    s = line.strip()
-    if s.startswith("|"):
-        s = s[1:]
-    if s.endswith("|") and not s.endswith("\\|"):
-        s = s[:-1]
-    return [c.strip() for c in _CELL_BOUNDARY.split(s)]
+def table_rev(lines: list[str]) -> str:
+    """A table's identity: a hash of its source. Stamped on the rendered table,
+    so an edit can prove it is about the table the person was looking at."""
+    import hashlib
+    return hashlib.sha1("\n".join(lines).encode()).hexdigest()[:16]
 
 
-def _find_tables(lines: list[str]) -> list[tuple[int, list[int]]]:
-    """Return (header_line_index, [data_line_indices]) for each GFM table."""
-    tables, i = [], 0
-    while i < len(lines) - 1:
-        if "|" in lines[i] and "|" in lines[i + 1] and _SEP.match(lines[i + 1]):
-            data, j = [], i + 2
-            while j < len(lines) and lines[j].strip() and "|" in lines[j]:
-                data.append(j)
-                j += 1
-            tables.append((i, data))
-            i = j
-        else:
-            i += 1
-    return tables
+def md_tables(markdown: str) -> list[dict]:
+    """The top-level tables markdown-it itself finds: [{line, end, rows, rev}].
+
+    Parsed, not pattern-matched, so a "table" inside a code fence is not one and
+    the line numbers are the renderer's own. Only top-level tables: one inside a
+    blockquote or list carries a prefix on every line that isn't cell content,
+    so it is left uneditable rather than edited wrongly.
+    """
+    from . import render
+    lines = markdown.split("\n")
+    out, cur = [], None
+    for tok in render._md.parse(markdown):
+        if tok.type == "table_open":
+            cur = ({"line": tok.map[0], "end": tok.map[1], "rows": []}
+                   if tok.level == 0 and tok.map else None)
+        elif tok.type == "tr_open" and cur is not None and tok.map:
+            cur["rows"].append(tok.map[0])
+        elif tok.type == "table_close":
+            if cur is not None:
+                cur["rev"] = table_rev(lines[cur["line"]:cur["end"]])
+                out.append(cur)
+            cur = None
+    return out
 
 
-def _locate_cell(lines: list[str], table: int, row: int, col: int
-                 ) -> tuple[int, list[str]]:
-    tables = _find_tables(lines)
-    if not (0 <= table < len(tables)):
-        raise ValueError("table not found")
-    header_i, data = tables[table]
-    row_lines = [header_i] + data
-    if not (0 <= row < len(row_lines)):
+_STALE = ("This table changed since the page was shown, so the cell can't be "
+          "matched safely. Reload the page to edit it; nothing was saved.")
+
+
+def _find_table(markdown: str, line: int, rev: str) -> dict:
+    """The table the pencil was drawn on: by its line, or -- if rows were added
+    above it since -- by its unchanged text, when exactly one table has it."""
+    tables = md_tables(markdown)
+    for t in tables:
+        if t["line"] == line and t["rev"] == rev:
+            return t
+    same = [t for t in tables if t["rev"] == rev]
+    if len(same) == 1:
+        return same[0]
+    raise ValueError(_STALE)
+
+
+def _cell_spans(line: str) -> list[tuple[int, int]]:
+    """(start, end) of each cell's raw text within its source line."""
+    bounds = [m.start() for m in _CELL_BOUNDARY.finditer(line)]
+    lead = len(line) - len(line.lstrip())
+    edges = [lead - 1] if not (bounds and bounds[0] == lead) else []
+    edges += bounds
+    tail = len(line.rstrip())
+    if not (bounds and bounds[-1] == tail - 1):
+        edges.append(tail)
+    return [(a + 1, b) for a, b in zip(edges, edges[1:])]
+
+
+def _locate_cell(markdown: str, line: int, rev: str, row: int, col: int
+                 ) -> tuple[list[str], int, tuple[int, int], dict]:
+    lines = markdown.split("\n")
+    table = _find_table(markdown, line, rev)
+    if not (0 <= row < len(table["rows"])):
         raise ValueError("row out of range")
-    li = row_lines[row]
-    cells = _split_row(lines[li])
-    if not (0 <= col < len(cells)):
-        raise ValueError("column out of range")
-    return li, cells
+    li = table["rows"][row]
+    spans = _cell_spans(lines[li])
+    if not (0 <= col < len(spans)):
+        raise ValueError("That cell has no text in the page source to edit "
+                         "(the row is shorter than its header).")
+    return lines, li, spans[col], table
 
 
 def _cell_text(source: str) -> str:
     """A cell's markdown as a person types it: the pipe unescaped.
 
-    `set_table_cell` escapes it again on the way back, so get -> set with
-    nothing changed is a fixed point. Handing out the escaped form instead
-    would have it escaped twice on save (`\\\\|`)."""
-    return source.replace("\\|", "|")
+    `set_table_cell` escapes every pipe again on the way back, and every pipe in
+    a cell's source is escaped (an unescaped one would be a boundary), so
+    get -> set with nothing changed is a fixed point -- backslashes included."""
+    return source.strip().replace("\\|", "|")
 
 
-def get_table_cell(markdown: str, table: int, row: int, col: int) -> str:
+def _escape_cell(value: str) -> str:
+    return value.replace("\n", " ").strip().replace("|", "\\|")
+
+
+def get_table_cell(markdown: str, line: int, rev: str, row: int, col: int) -> str:
     """The markdown source of one cell, for an editor to start from.
 
     The inline editor used to start from the cell's *rendered text*, so saving
     replaced `**[[Bull Kade\\|Sheriff "Bull" Kade]]**` with the words a reader
     sees -- link and bold gone, and while labels were double-escaped at render,
     a literal `&quot;` written into the source (issue #78)."""
-    li, cells = _locate_cell(markdown.split("\n"), table, row, col)
-    return _cell_text(cells[col])
+    lines, li, (a, b), _ = _locate_cell(markdown, line, rev, row, col)
+    return _cell_text(lines[li][a:b])
 
 
-def set_table_cell(markdown: str, table: int, row: int, col: int, value: str,
-                   expect: str | None = None) -> str:
-    """Update one cell of the `table`-th GFM table (row 0 = header, 1+ = data).
+def set_table_cell(markdown: str, line: int, rev: str, row: int, col: int,
+                   value: str, expect: str) -> tuple[str, str]:
+    """Replace one cell's text; returns (new markdown, the table's new rev).
 
-    `expect` is the cell's text as the editor was given it (`get_table_cell`).
-    When it no longer matches, the cell changed underneath the editor -- a
-    collaborator, an agent, or a row added above shifting the indexes -- and
-    the write is refused rather than landing on whatever now sits there."""
-    lines = markdown.split("\n")
-    li, cells = _locate_cell(lines, table, row, col)
-    if expect is not None and _cell_text(cells[col]) != expect:
+    Only that cell's text changes: the rest of the row -- other cells, spacing,
+    outer pipes or their absence -- is left byte for byte. ``expect`` is the
+    cell as the editor was given it; if it differs now, the cell changed
+    underneath the editor and the write is refused.
+
+    A save that already landed (its response lost, the same request sent
+    again) finds the table carrying exactly what it would write, under a rev
+    that undoing it reproduces -- and succeeds as the no-op it is, rather than
+    reporting a conflict about the person's own edit.
+    """
+    try:
+        lines, li, (a, b), table = _locate_cell(markdown, line, rev, row, col)
+    except ValueError:
+        done = _already_applied(markdown, line, rev, row, col, value, expect)
+        if done is None:
+            raise
+        return markdown, done
+    if _cell_text(lines[li][a:b]) != expect:
         raise ValueError("This cell changed since you opened it. Reload the "
                          "page to see the current text; nothing was saved.")
-    cells[col] = value.replace("\\|", "|").replace("|", "\\|") \
-                      .replace("\n", " ").strip()
-    lines[li] = "| " + " | ".join(cells) + " |"
-    return "\n".join(lines)
+    if _cell_text(lines[li][a:b]) == _cell_text(_escape_cell(value)):
+        return markdown, table["rev"]
+    lines[li] = _splice(lines[li], a, b, value)
+    out = "\n".join(lines)
+    moved = [t for t in md_tables(out) if t["line"] == table["line"]]
+    return out, (moved[0]["rev"] if moved else "")
+
+
+def _splice(line: str, a: int, b: int, value: str) -> str:
+    """``line`` with the cell text at [a, b) replaced, its padding kept."""
+    src = line[a:b]
+    body = src.strip()
+    if body:
+        i = src.index(body)
+        lead, trail = src[:i], src[i + len(body):]
+    else:
+        lead = " " if a > 0 else ""
+        trail = " " if b < len(line) else ""
+    return line[:a] + lead + _escape_cell(value) + trail + line[b:]
+
+
+def _already_applied(markdown: str, line: int, rev: str, row: int, col: int,
+                     value: str, expect: str) -> str | None:
+    """The table's rev if this exact edit is already in the page, else None."""
+    lines = markdown.split("\n")
+    for t in md_tables(markdown):
+        if t["line"] != line or not (0 <= row < len(t["rows"])):
+            continue
+        li = t["rows"][row]
+        spans = _cell_spans(lines[li])
+        if not (0 <= col < len(spans)):
+            return None
+        a, b = spans[col]
+        if _cell_text(lines[li][a:b]) != _cell_text(_escape_cell(value)):
+            return None
+        undone = lines[:]
+        undone[li] = _splice(lines[li], a, b, expect)
+        if table_rev(undone[t["line"]:t["end"]]) == rev:
+            return t["rev"]
+    return None
 
 
 def make_planner(b: dict):
