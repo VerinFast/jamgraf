@@ -240,10 +240,22 @@ Which sign-in a Jamgraf Pro address needs, most specific first
 3. **What the server advertises** — RFC 9728 protected-resource metadata,
    `/.well-known/oauth-protected-resource`, whose `authorization_servers` names
    its realm. Jamgraf Pro serves it unauthenticated (good-place #1243). It is
-   believed only if its `resource` is on the address asked and its issuer is
-   https, and a redirect (what a server that predates it answers) is "nothing
-   advertised", never followed. Asked only on actions that go to the network
-   anyway — linking, cloning, listing a server's wikis — never on a page render.
+   believed only if its `resource` describes this deployment (the address
+   asked, path included — two deployments can share a host), its issuer is
+   https, and that issuer sits **beside the server that named it**: the same
+   host or a sibling under its parent domain (`delegate.verinfast.com` for
+   `jamgraf.verinfast.com`), never an IP address or `localhost`. A server you
+   link may choose your sign-in page; it may not aim this app at an internal
+   address or somewhere else entirely — that takes `kahala_issuers`, i.e. you
+   saying so. The realm's own OIDC metadata is held to the same rule: its
+   authorization and token endpoints must sit with the realm, because the code
+   and the refresh token go to them. A redirect (what a server that predates
+   it answers) is "nothing advertised", never followed. A definite answer is
+   remembered for an hour and a definite "nothing" for five minutes, so a
+   server that moves realm is noticed without a restart; a request that got no
+   answer at all is not remembered. Asked only on actions that go to the
+   network anyway — linking, cloning, listing a server's wikis — never on a
+   page render.
 4. **The install-wide `kahala_issuer`** — what every link used before, so a
    link made then keeps working unchanged.
 
@@ -251,7 +263,17 @@ The guarantee that matters: **a token minted by one realm is only ever sent to
 a Jamgraf Pro whose link names that realm.** Before this, the one token went
 to every linked server. Push and pull use the link's recorded or configured
 issuer without asking the server again; a link made before #95 keeps the
-install-wide sign-in until it is linked again.
+install-wide sign-in until it is linked again. A link records the realm it was
+*made with* — one advertised, or one learned from another link to the same
+address (so unlinking that other wiki doesn't quietly move this one to the
+default) — never a second lookup that might answer differently, and never a
+configured or install-wide one, which stay live.
+
+Refreshing is one at a time per realm, and sign-out waits for a refresh in
+flight: Keycloak rotates the refresh token on every use, so two refreshes of
+one token would have the second rejected and sign out a person whose new token
+had just been saved, and a refresh finishing after a sign-out would write the
+sign-in back.
 
 The pane's Account section is about the wiki being viewed: it names that
 link's sign-in server, says whether that is the install-wide one, and signs in

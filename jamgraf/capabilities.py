@@ -601,14 +601,26 @@ def _kahala_sync() -> dict:
                         link="/kahala"),
                     where=where, optional=True)
 
-    can, why = kahalaauth.can_sign_in()
-    if not can:
-        return _cap("kahala", "Jamgraf Pro sync", powers, UNAVAILABLE, why,
-                    where=where, optional=True)
+    # Each link signs in to its own server's realm (#95), so "signed in" means
+    # signed in where the linked wikis need it -- the install-wide realm only
+    # when nothing is linked.
+    links = [lk for lk in (wikis.get_link(w["slug"]) for w in wikis.list_wikis())
+             if lk]
+    realms = sorted({kahala.issuer_for(lk["base_url"], lk) for lk in links}
+                    or {kahalaauth.issuer()})
+    for iss in realms:
+        can, why = kahalaauth.can_sign_in(iss)
+        if not can:
+            return _cap("kahala", "Jamgraf Pro sync", powers, UNAVAILABLE, why,
+                        where=where, optional=True)
 
-    if not kahalaauth.signed_in():
+    missing = [iss for iss in realms if not kahalaauth.signed_in(iss)]
+    if missing:
+        whom = ("Jamgraf Pro" if missing == [kahalaauth.issuer()] else
+                "the sign-in " + ", ".join(missing))
         return _cap("kahala", "Jamgraf Pro sync", powers, DEGRADED,
-                    "Not signed in to Jamgraf Pro, so push and pull will refuse.",
+                    f"Not signed in to {whom}, so push and pull will refuse"
+                    + (" for the wikis linked there." if links else "."),
                     remedy=_manual(
                         "Sign in to Jamgraf Pro",
                         "Opens Jamgraf Pro's own sign-in page in your browser and "
@@ -616,7 +628,7 @@ def _kahala_sync() -> dict:
                         link="/kahala"),
                     where=where, optional=True)
 
-    linked = sum(1 for w in wikis.list_wikis() if wikis.get_link(w["slug"]))
+    linked = len(links)
     return _cap("kahala", "Jamgraf Pro sync", powers, OK,
                 (f"Signed in; {linked} wiki{'' if linked == 1 else 's'} linked."
                  if linked else

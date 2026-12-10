@@ -292,7 +292,9 @@
   {# --- clone --------------------------------------------------------- #}
   <section class="settings" id="kahala-clone">
     <h2>Clone a wiki from Jamgraf Pro</h2>
-    {% if status.signed_in %}
+    {# Not gated on *this* wiki's sign-in: the address being cloned may use
+       another realm, and the picker is what offers that one's sign-in. #}
+    {% if status.secure_store and status.can_sign_in %}
     <div id="kahala-remote" data-base="{{ status.base_url or suggest.base_url }}"
          data-workspace="{{ status.workspace }}" data-wiki="{{ subject }}">
       <p class="muted" id="kahala-remote-state">Looking up the wikis you can
@@ -315,14 +317,14 @@
       <label>Call it <span class="muted">(optional)</span>
         <input type="text" name="name" placeholder="same name"></label>
       <button class="btn primary" type="submit"
-              {{ 'disabled' if not status.signed_in }}>Clone</button>
+              {{ 'disabled' if not (status.secure_store and status.can_sign_in) }}>Clone</button>
     </form>
     <p class="muted note">A clone always creates a <em>new</em> local wiki, so it
       can never write over one you already have.</p>
     <datalist id="kahala-remote-list"></datalist>
   </section>
 
-  {% if status.signed_in %}
+  {% if status.secure_store and status.can_sign_in %}
   <script>
   // The remote-wiki picker (#117). Asked for with a POST: the address is the
   // person's, our bearer token goes with it, and only POSTs under /kahala get

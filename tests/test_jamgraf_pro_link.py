@@ -312,15 +312,22 @@ def test_the_pane_defaults_the_address_and_offers_create(wiki, monkeypatch):
     assert "kahala.example.com" not in html, "the old placeholder is back"
 
 
-def test_the_picker_runs_only_when_signed_in(wiki, monkeypatch):
+def test_the_picker_runs_whenever_a_sign_in_is_possible(wiki, monkeypatch):
     """No browser here, so this pins the markup the script needs: the endpoint,
-    the call that starts it on load, and the box it starts from."""
-    signed_in = _pane(monkeypatch, signed_in=True)
-    assert "/kahala/remote-wikis" in signed_in
-    assert "var base = box.getAttribute('data-base');" in signed_in
-    assert re.search(r"^\s*load\(base\);\s*$", signed_in, re.M), \
-        "the picker is defined but never started"
-    assert 'id="kahala-remote" data-base="' in signed_in
+    the call that starts it on load, and the box it starts from.
+
+    Signed out of *this* wiki's realm still gets it (#95): the address being
+    cloned may use another realm, and the picker is what offers that sign-in.
+    Only an install that cannot sign in anywhere goes without."""
+    for state in (True, False):
+        html = _pane(monkeypatch, signed_in=state)
+        assert "/kahala/remote-wikis" in html
+        assert "var base = box.getAttribute('data-base');" in html
+        assert re.search(r"^\s*load\(base\);\s*$", html, re.M), \
+            "the picker is defined but never started"
+        assert 'id="kahala-remote" data-base="' in html
+    monkeypatch.setattr(kahalaauth, "can_sign_in",
+                        lambda *a, **k: (False, "no client configured"))
     assert "/kahala/remote-wikis" not in _pane(monkeypatch, signed_in=False)
 
 

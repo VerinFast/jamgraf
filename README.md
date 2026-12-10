@@ -348,7 +348,7 @@ again finishes the job.
 Signing in uses Jamgraf Pro's own sign-in page — OpenID Connect with PKCE, no client
 secret, and the callback comes back to Jamgraf's own loopback port. Each link
 signs in to **its own server's** sign-in: a Jamgraf Pro that advertises its
-realm (or that you name in `kahala_issuers`) gets a sign-in of its own, the
+realm (one on its own domain, or one you name in `kahala_issuers`) gets a sign-in of its own, the
 pane says which one a wiki uses, and a token from one realm is never sent to a
 server that uses another. In the
 desktop app it opens in your **web browser** rather than inside Jamgraf's window,

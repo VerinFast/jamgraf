@@ -399,7 +399,7 @@ def set_link(slug: str, base_url: str, remote: str, workspace: str = "",
     comes back -- so an older request finishing last can't undo a newer one.
 
     ``issuer`` is the sign-in server this link's Jamgraf Pro uses (#95), when
-    it is known -- advertised by the server or configured. Not part of what
+    it is known -- advertised by the server or learned from another link. Not part of what
     the link *names*, so it never resets the history; a re-save that doesn't
     say keeps the one recorded for the same address.
     """

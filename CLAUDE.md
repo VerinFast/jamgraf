@@ -436,7 +436,11 @@ two in parity (same substance, different voice) whenever you change either.
     own server** (#95): `kahala.issuer_for` resolves configured
     (`kahala_issuers`) → recorded on the link → advertised (RFC 9728
     `/.well-known/oauth-protected-resource`, never on a render, a redirect is
-    "nothing") → the install-wide issuer, and every `kahalaauth` call takes
+    "nothing", and believed only for an issuer on the server's own host or a
+    sibling under its parent domain — `kahalaauth.related_hosts`, never an IP
+    or loopback, with the realm's token endpoint held to the same rule, so a
+    linked server cannot aim the code or the refresh token at an internal
+    address) → the install-wide issuer, and every `kahalaauth` call takes
     that issuer, so a token minted by one realm only goes to a server whose
     link names it. `/kahala/signin` is a GET with no same-origin check, so it
     never *asks* an address this install hasn't used — only the picker's

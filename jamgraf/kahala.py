@@ -115,21 +115,28 @@ def issuer_for(base_url: str, lk: dict | None = None,
     is set only on paths that are about to go to the network anyway, so the
     pane can call this freely.
     """
+    return _resolve_issuer(base_url, lk, discover)[0]
+
+
+def _resolve_issuer(base_url: str, lk: dict | None = None,
+                    discover: bool = False) -> tuple[str, str]:
+    """`issuer_for`, plus where the answer came from: ``configured``,
+    ``link``, ``advertised`` or ``default``."""
     base = canonical_base(base_url)
     mine = configured_issuers().get(base)
     if mine:
-        return mine
+        return mine, "configured"
     links = [lk] if lk else []
     links += [wikis.get_link(w["slug"]) for w in wikis.list_wikis()]
     for other in links:
         if (other and other.get("issuer")
                 and canonical_base(other.get("base_url", "")) == base):
-            return other["issuer"].rstrip("/")
+            return other["issuer"].rstrip("/"), "link"
     if base:
         found = kahalaauth.advertised_issuer(base, cached_only=not discover)
         if found:
-            return found
-    return kahalaauth.issuer()
+            return found, "advertised"
+    return kahalaauth.issuer(), "default"
 
 
 def signin_issuer(slug: str, base_url: str = "") -> str:
@@ -153,13 +160,19 @@ def signin_issuer(slug: str, base_url: str = "") -> str:
     return issuer_for(base, lk, discover=known_base(base))
 
 
-def _recordable_issuer(base_url: str) -> str:
-    """What a new link should remember: an issuer the server itself named.
+def _recordable(resolved: tuple[str, str]) -> str:
+    """What a new link should remember of the issuer it was made with.
 
-    Not the fallback default and not the configured one -- both are read live,
-    so recording them would pin a link to a value that may later be changed on
-    purpose."""
-    return kahalaauth.advertised_issuer(canonical_base(base_url))
+    The very issuer the operation used -- never a second lookup, which could
+    answer differently and leave the link naming a realm it was not made
+    with. Only one that came from the server or from another link, though:
+    the configured and the install-wide ones are read live, so recording them
+    would pin a link to a value that may later be changed on purpose. One
+    learned from another link *is* recorded, or unlinking that wiki would
+    quietly move this one to the default realm.
+    """
+    iss, source = resolved
+    return iss if source in ("link", "advertised") else ""
 
 
 def canonical_base(base_url: str) -> str:
@@ -251,7 +264,8 @@ def link(slug: str, base_url: str, remote: str, create: bool = False,
     if wrong:
         return _err(wrong)
     before = wikis.get_link(slug)       # a slower link must not undo a newer one
-    iss = issuer_for(base_url, discover=True)
+    resolved = _resolve_issuer(base_url, discover=True)
+    iss = resolved[0]
     workspace, wrong = kahalaworkspace.choose(
         workspace, kahalaworkspace.from_token(kahalaauth.access_token(iss)))
     if wrong:
@@ -271,7 +285,7 @@ def link(slug: str, base_url: str, remote: str, create: bool = False,
             return made
         remote = made["remote"]
     if not wikis.set_link(slug, base_url, remote, workspace, expect=before,
-                          issuer=_recordable_issuer(base_url)):
+                          issuer=_recordable(resolved)):
         # The local wiki went away, or another link was saved for it, while the
         # server was answering. Say what is true: the wiki may now exist there,
         # and this request's link was not recorded over the newer state.
@@ -707,7 +721,8 @@ def clone(base_url: str, remote: str, name: str = "",
     wrong = _bad_remote(remote)
     if wrong:
         return _err(wrong)
-    iss = issuer_for(base_url, discover=True)
+    resolved = _resolve_issuer(base_url, discover=True)
+    iss = resolved[0]
     token = kahalaauth.access_token(iss)
     if not token:
         return _err(_signed_out(iss))
@@ -728,7 +743,7 @@ def clone(base_url: str, remote: str, name: str = "",
         wikis.delete_wiki(local)
         return out
     wikis.set_link(local, base_url, remote, workspace,
-                   issuer=_recordable_issuer(base_url))
+                   issuer=_recordable(resolved))
     out["wiki"] = local
     # A clone IS a first pull, so say so: otherwise a freshly cloned wiki would
     # read "never pulled" beside the pages that pull just brought.
