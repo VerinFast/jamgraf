@@ -14,14 +14,17 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import shutil
+import subprocess
 
 import httpx
 import pytest
 
-from jamgraf import kahala, kahalaauth, kahalaworkspace, store, wikis
+from jamgraf import db, kahala, kahalaauth, kahalaworkspace, store, wikis
 from jamgraf.vendor import wiki_interchange as wi
 from tests.test_kahala_sync import (  # noqa: F401  (pytest fixtures)
-    _no_network_by_default, _no_real_keychain, http)
+    _bundle_of, _no_network_by_default, _no_real_keychain, http)
 
 BASE = "https://kahala.example"
 HDR = "x-jamgraf-workspace"
@@ -263,6 +266,35 @@ def test_a_clone_lands_its_link_in_the_workspace_it_came_from(wiki, http,
     assert {w["slug"] for w in wikis.list_wikis()} == before
 
 
+def _remote_bundle() -> bytes:
+    other = wikis.create_wiki("Remote Source")
+    token = db.current_wiki.set(other)
+    try:
+        db.init_db()
+        store.create_page("From The Server", "arrived from the server")
+    finally:
+        db.current_wiki.reset(token)
+    return _bundle_of(other)
+
+
+def test_a_successful_clone_records_the_workspace(wiki, http, monkeypatch):
+    _as(monkeypatch, "acme", "beta")
+    payload = _remote_bundle()
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        if request.url.path == "/api/wikis":
+            return httpx.Response(200, json={"tenant": request.headers.get(HDR),
+                                             "wikis": []})
+        return httpx.Response(200, content=payload)
+    http(handler)
+    out = kahala.clone(BASE, "notes", workspace="beta")
+    assert out["ok"], out.get("error")
+    assert wikis.get_link(out["wiki"])["workspace"] == "beta"
+    assert all(r.headers.get(HDR) == "beta" for r in sent)
+
+
 def test_a_clone_from_the_wrong_workspace_makes_no_local_wiki(wiki, http,
                                                               monkeypatch):
     _as(monkeypatch, "acme", "beta")
@@ -273,6 +305,69 @@ def test_a_clone_from_the_wrong_workspace_makes_no_local_wiki(wiki, http,
     assert not out["ok"]
     assert {w["slug"] for w in wikis.list_wikis()} == before
     assert not [r for r in sent if r.url.path.endswith("/snapshot")]
+
+
+# --- review fixes ----------------------------------------------------------
+
+
+def test_an_unreadable_token_still_confirms_a_recorded_workspace(wiki, http,
+                                                                 monkeypatch):
+    """No groups to compare locally, so ask the server -- its fallback is
+    otherwise invisible."""
+    monkeypatch.setattr(kahalaauth, "access_token", lambda: "opaque-token")
+    _linked("beta")
+    sent = []
+    http(_server(lambda h: "acme", sent))
+    out = kahala.push("main")
+    assert not out["ok"] and "acme" in out["error"]
+    assert not _uploads(sent)
+
+    sent.clear()
+    http(_server(lambda h: h, sent))
+    assert kahala.push("main")["ok"]
+    assert _uploads(sent)
+
+
+def test_relinking_without_a_choice_keeps_the_known_workspace(wiki, monkeypatch):
+    monkeypatch.setattr(kahalaauth, "access_token", lambda: "opaque-token")
+    wikis.set_link("main", BASE, "notes", "beta")
+    assert kahala.link("main", BASE, "notes")["ok"]
+    assert wikis.get_link("main")["workspace"] == "beta"
+
+
+def test_a_slow_link_doesnt_undo_a_newer_one(wiki, http, monkeypatch):
+    _as(monkeypatch, "acme", "beta")
+
+    def handler(request):
+        if request.url.path == "/api/wikis":
+            return httpx.Response(200, json={"tenant": request.headers.get(HDR)})
+        # While this create is in flight, the person links it elsewhere.
+        wikis.set_link("main", BASE, "newer", "acme")
+        return httpx.Response(201, json={"wiki": "notes"})
+    http(handler)
+    out = kahala.link("main", BASE, "notes", create=True, workspace="beta")
+    assert not out["ok"] and "changed while this was running" in out["error"]
+    lk = wikis.get_link("main")
+    assert (lk["remote"], lk["workspace"]) == ("newer", "acme")
+
+
+def test_set_link_refuses_when_the_link_moved_since_it_was_read(wiki):
+    wikis.set_link("main", BASE, "notes", "acme")
+    seen = wikis.get_link("main")
+    assert wikis.set_link("main", BASE, "notes", "beta", expect=seen)
+    assert not wikis.set_link("main", BASE, "notes", "acme", expect=seen)
+    assert wikis.get_link("main")["workspace"] == "beta"
+
+
+@pytest.mark.parametrize("mine,shown", [(("acme", "beta"), ""), (("acme",), "main")])
+def test_an_unrecorded_workspace_isnt_every_workspace(wiki, http, monkeypatch,
+                                                      mine, shown):
+    _as(monkeypatch, *mine)
+    wikis.set_link("main", BASE, "notes")            # pre-#107: no workspace
+    http(_server(lambda h: h or "acme", []))
+    out = kahala.remote_wikis(BASE, confirmed=True, workspace="acme")
+    [notes] = [w for w in out["wikis"] if w["slug"] == "notes"]
+    assert notes["linked_to"] == shown
 
 
 # --- the link record -------------------------------------------------------
@@ -348,3 +443,113 @@ def test_the_routes_pass_the_workspace_on(wiki, monkeypatch, route, fn, form):
     with _client() as c:
         c.post(route, data={**form, "workspace": "beta"}, follow_redirects=False)
     assert seen.get("workspace") == "beta"
+
+
+# --- the picker script itself (run under node) ------------------------------
+
+_FAKE_DOM = r"""
+const out = {fetches: []};
+function El(tag, props) {
+  const e = Object.assign({tag, hidden: false, children: [], attrs: {},
+    listeners: {}, disabled: false, required: false, selected: false,
+    value: '', style: {}, _text: ''}, props || {});
+  Object.defineProperty(e, 'textContent', {
+    get() { return this._text + this.children.map(c => c.textContent).join(''); },
+    set(v) { this._text = String(v); this.children = []; }});
+  e.appendChild = c => (e.children.push(c), c);
+  e.addEventListener = (k, f) => { e.listeners[k] = f; };
+  e.getAttribute = k => e.attrs[k];
+  return e;
+}
+const tbody = El('tbody');
+const byId = {
+  'kahala-remote': El('div', {attrs: INIT_ATTRS}),
+  'kahala-remote-state': El('p'),
+  'kahala-remote-table': El('table', {tBodies: [tbody], hidden: true}),
+  'kahala-remote-list': El('datalist'),
+  'kahala-set-workspace': El('form', {hidden: true}),
+};
+const selects = [El('select'), El('select')];
+const labels = [El('label', {hidden: true}), El('label', {hidden: true})];
+global.document = {
+  getElementById: id => byId[id] || null,
+  createElement: tag => El(tag),
+  querySelectorAll: sel => ({
+    'select[data-workspace]': selects, '[data-workspace-label]': labels,
+    '[data-remote-source]': []}[sel] || []),
+};
+const answers = ANSWERS;
+global.fetch = (url, opts) => {
+  const form = Object.fromEntries(new URLSearchParams(opts.body));
+  out.fetches.push(form);
+  const d = answers[form.workspace || ''];
+  return Promise.resolve({json: () => Promise.resolve(d)});
+};
+const tick = () => new Promise(r => setTimeout(r, 0));
+function snap(tag) {
+  out[tag] = {
+    fix_hidden: byId['kahala-set-workspace'].hidden,
+    state: byId['kahala-remote-state'].textContent,
+    rows: tbody.children.length,
+    options: selects[0].children.map(o => [o.value, o.selected]),
+    required: selects[0].required,
+    labels_hidden: labels.map(l => l.hidden),
+    clone_workspaces: tbody.children.map(tr => (tr.children[1].children[0].children || [])
+      .filter(i => i.name === 'workspace').map(i => i.value)[0]),
+  };
+}
+(async () => {
+  SCRIPT
+  await tick(); await tick();
+  snap('first');
+  selects[0].value = 'beta';
+  selects[0].listeners.change();
+  await tick(); await tick();
+  snap('picked');
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def _run_picker(monkeypatch, link_workspace):
+    if not shutil.which("node"):
+        pytest.skip("node isn't installed")
+    monkeypatch.setattr(kahalaauth, "signed_in", lambda: True)
+    wikis.set_link("main", BASE, "notes", link_workspace)
+    with _client() as c:
+        html = c.get("/kahala?wiki=main").text
+    [script] = [m for m in re.findall(r"<script>(.*?)</script>", html, re.S)
+                if "/kahala/remote-wikis" in m]
+    listed = {"ok": True, "base_url": BASE, "workspaces": ["acme", "beta"],
+              "wikis": [{"slug": "notes", "name": "Notes", "linked_to": ""}]}
+    answers = {"": {**listed, "tenant": "acme"}, "acme": {**listed, "tenant": "acme"},
+               "beta": {**listed, "tenant": "beta"}}
+    js = (_FAKE_DOM.replace("INIT_ATTRS", json.dumps(
+              {"data-base": BASE, "data-workspace": link_workspace}))
+          .replace("ANSWERS", json.dumps(answers)).replace("SCRIPT", script))
+    done = subprocess.run(["node", "-e", js], capture_output=True, text=True,
+                          timeout=30)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_the_picker_makes_an_old_link_choose_before_listing(wiki, monkeypatch):
+    out = _run_picker(monkeypatch, "")
+    first = out["first"]
+    assert first["fix_hidden"] is False, "the old link's chooser never appears"
+    assert first["options"] == [["", True], ["acme", False], ["beta", False]], \
+        "the server's default was preselected as if it had been chosen"
+    assert first["required"] and first["rows"] == 0, \
+        "the default workspace's wikis were offered before any choice"
+    assert first["labels_hidden"] == [False, False]
+    picked = out["picked"]
+    assert out["fetches"][-1].get("workspace") == "beta"
+    assert picked["rows"] == 1 and picked["clone_workspaces"] == ["beta"]
+    assert ["beta", True] in picked["options"]
+
+
+def test_the_picker_lists_a_recorded_workspace_straight_away(wiki, monkeypatch):
+    out = _run_picker(monkeypatch, "beta")
+    assert out["fetches"][0].get("workspace") == "beta"
+    assert out["first"]["rows"] == 1
+    assert out["first"]["clone_workspaces"] == ["beta"]

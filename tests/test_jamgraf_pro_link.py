@@ -107,7 +107,7 @@ def test_a_local_wiki_gone_mid_create_is_not_reported_linked(wiki, http,
                                                              monkeypatch):
     _signed_in(monkeypatch)
     http(_put_handler(201, {"wiki": "main", "created": True}, []))
-    monkeypatch.setattr(wikis, "set_link", lambda *a: False)
+    monkeypatch.setattr(wikis, "set_link", lambda *a, **kw: False)
     out = kahala.link("main", BASE, "main", create=True)
     assert not out["ok"], "a link that was never stored was reported as made"
     assert "still there" in out["error"], "the created remote wiki went unmentioned"

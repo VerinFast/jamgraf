@@ -342,18 +342,27 @@
 
     var base = box.getAttribute('data-base');
     var chosen = box.getAttribute('data-workspace') || '';
+    // Only a workspace the person picked (or the link already records) counts
+    // as chosen. The server's own default is NOT a choice: preselecting it is
+    // exactly the silent fallback #107 is about.
+    var picked = !!chosen;
 
     // The workspace choosers (#107): filled from the answer, shown only when
-    // the account is in more than one, and kept on the one being listed.
+    // the account is in more than one, and blank until one is picked.
     function workspaces(all, current) {
       var many = all && all.length > 1;
       document.querySelectorAll('select[data-workspace]').forEach(function (sel) {
         sel.textContent = '';
+        if (many && !current) {
+          var none = el('option', 'Choose a workspace…');
+          none.value = ''; none.selected = true; sel.appendChild(none);
+        }
         (all || []).forEach(function (w) {
           var o = el('option', w); o.value = w; o.selected = (w === current);
           sel.appendChild(o);
         });
         sel.disabled = !many;
+        sel.required = !!many;
       });
       document.querySelectorAll('[data-workspace-label]').forEach(function (l) {
         l.hidden = !many;
@@ -389,7 +398,16 @@
             return;
           }
           if (!d.ok) { state.textContent = d.error; return; }
-          if (d.tenant) chosen = d.tenant;
+          var many = d.workspaces && d.workspaces.length > 1;
+          if (many && !picked) {
+            // Listing the default workspace's wikis would invite a Clone or
+            // Link into a workspace nobody chose.
+            workspaces(d.workspaces, '');
+            state.textContent = 'Your account is in more than one workspace on ' +
+              d.base_url + '. Choose one to see its wikis.';
+            return;
+          }
+          chosen = d.tenant || chosen;
           workspaces(d.workspaces, chosen);
           // WHERE these come from: the workspace (tenant) the server resolved
           // for this account, so a link never lands somewhere unannounced.
@@ -422,7 +440,10 @@
       input.addEventListener('change', function () { load(input.value.trim()); });
     });
     document.querySelectorAll('select[data-workspace]').forEach(function (sel) {
-      sel.addEventListener('change', function () { chosen = sel.value; load(base); });
+      sel.addEventListener('change', function () {
+        chosen = sel.value; picked = !!chosen;
+        if (chosen) load(base);
+      });
     });
   })();
   </script>

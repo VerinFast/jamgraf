@@ -316,13 +316,20 @@ same name. `jamgraf/kahalaworkspace.py` holds the rules; `kahala` sends.
   token's `groups` claim, decoded without checking the signature: it decides
   only what to *ask* for and what the picker offers. The server verifies the
   token and enforces membership on every request, so nothing here widens access.
-  A token that isn't a readable JWT leaves it to the server, as before. A
+  A token that isn't a readable JWT has nothing to compare locally, so a link
+  that names a workspace is confirmed with the server every time, and one that
+  names none is left to the server as before. Re-saving a link without a
+  choice keeps the workspace it already had, and a link saved after a slower
+  one started (a create still in flight) is never overwritten by it. A
   workspace typed or posted is held to a plain slug shape before it can become a
   header value.
 
 The picker shows a workspace chooser once the account turns out to be in more
-than one, lists that workspace's wikis, and carries the choice into *Link* and
-*Clone*. `tests/test_jamgraf_pro_workspace.py` pins each rule; every guard there
+than one. It starts **blank** — the server's default is not a choice, and
+preselecting it would be the silent fallback again — and lists nothing until a
+workspace is picked; then it lists that workspace's wikis and carries the
+choice into *Link* and *Clone*. A link recording no workspace is shown as
+"already here" only for an account with a single workspace. `tests/test_jamgraf_pro_workspace.py` pins each rule; every guard there
 fails its test when removed.
 
 ## Refusals

@@ -100,10 +100,12 @@ def before_transfer(wanted: str, mine: list[str]) -> tuple[bool, str]:
     """``(needs_server_check, error)`` for a transfer about to start.
 
     The local half of "confirm before sending". With the token unreadable there
-    is nothing to compare, so the server decides, as it always did.
+    is nothing to compare locally: a link that names a workspace is then
+    confirmed with the server (its fallback would be invisible otherwise), and
+    one that names none is left to the server, as it always was.
     """
     if not mine:
-        return False, ""
+        return bool(wanted), ""
     if not wanted:
         if len(mine) > 1:
             return False, (

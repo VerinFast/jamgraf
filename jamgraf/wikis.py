@@ -371,7 +371,11 @@ def get_link(slug: str) -> dict | None:
     return None
 
 
-def set_link(slug: str, base_url: str, remote: str, workspace: str = "") -> bool:
+_UNSET = object()
+
+
+def set_link(slug: str, base_url: str, remote: str, workspace: str = "",
+             expect=_UNSET) -> bool:
     """Link ``slug`` to the wiki ``remote`` on the Kahala at ``base_url``.
 
     Stamps ``linked_at``, and keeps the sync history only when the link still
@@ -389,6 +393,10 @@ def set_link(slug: str, base_url: str, remote: str, workspace: str = "") -> bool
     recorded pointed at whichever one the server defaulted to, which nobody can
     now say -- so choosing one for it keeps the link untracked and drops its
     history ("no record") rather than claiming either "never" or "synced".
+
+    ``expect`` is the link (as `get_link` returned it, or None) the caller read
+    before a slow step; if it has changed since, nothing is written and False
+    comes back -- so an older request finishing last can't undo a newer one.
     """
     base_url = base_url.rstrip("/")
     with _lock:
@@ -396,6 +404,9 @@ def set_link(slug: str, base_url: str, remote: str, workspace: str = "") -> bool
         for w in reg["wikis"]:
             if w["slug"] == slug:
                 old = w.get("kahala") if isinstance(w.get("kahala"), dict) else {}
+                if expect is not _UNSET and (dict(old) if old.get("base_url")
+                                             else None) != expect:
+                    return False
                 was = old.get("workspace", "")
                 same_wiki = (old.get("base_url") == base_url
                              and old.get("remote") == remote)

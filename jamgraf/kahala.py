@@ -174,23 +174,34 @@ def link(slug: str, base_url: str, remote: str, create: bool = False,
     wrong = _bad_remote(remote)
     if wrong:
         return _err(wrong)
+    before = wikis.get_link(slug)       # a slower link must not undo a newer one
     workspace, wrong = kahalaworkspace.choose(
         workspace, kahalaworkspace.from_token(kahalaauth.access_token()))
     if wrong:
         return _err(wrong)
+    old = _canonical(before) or {}
+    if (not workspace and old.get("workspace") and old["base_url"] == base_url
+            and old.get("remote") == remote):
+        # Re-saving the same link with no choice made (the token's groups
+        # unreadable, say) keeps the workspace it already knew rather than
+        # quietly handing the choice back to the server's default.
+        workspace = old["workspace"]
     made: dict = {}
     if create:
         made = _ensure_remote(base_url, remote, wikis.name_of(slug), workspace)
         if not made["ok"]:
             return made
         remote = made["remote"]
-    if not wikis.set_link(slug, base_url, remote, workspace):
-        # The local wiki went away while the server was answering. Say what is
-        # true: the wiki may now exist there, and nothing here points at it.
-        return _err("The local wiki was removed while this was running, so "
-                    "nothing was linked." + (f" “{remote}” was created on "
-                    "Jamgraf Pro and is still there." if made.get("created")
-                    else ""))
+    if not wikis.set_link(slug, base_url, remote, workspace, expect=before):
+        # The local wiki went away, or another link was saved for it, while the
+        # server was answering. Say what is true: the wiki may now exist there,
+        # and this request's link was not recorded over the newer state.
+        why = ("The local wiki was removed while this was running"
+               if not wikis.exists(slug) else
+               "This wiki's link was changed while this was running")
+        return _err(f"{why}, so nothing was linked." + (
+            f" “{remote}” was created on Jamgraf Pro and is still there."
+            if made.get("created") else ""))
     return {"ok": True, "error": "", "base_url": base_url, "remote": remote,
             "workspace": workspace,
             "created": made.get("created", False), "note": made.get("note", "")}
@@ -386,8 +397,11 @@ def remote_wikis(base_url: str, confirmed: bool = False,
     here = {}
     for w in wikis.list_wikis():
         other = _canonical(wikis.get_link(w["slug"]))
+        # A link that records no workspace can only be said to be this one
+        # when the account has no other.
         if (other and other["base_url"] == base_url
-                and other.get("workspace", "") in ("", tenant)):
+                and (other.get("workspace") == tenant
+                     or (not other.get("workspace") and len(mine) <= 1))):
             here.setdefault(other["remote"], w["slug"])
     listed = []
     for w in body.get("wikis") or []:
@@ -871,8 +885,8 @@ def _confirm_workspace(lk: dict, token: str) -> str:
     The server falls back to the account's first workspace when it won't honour
     the one named, so a mismatch is invisible from the transfer itself -- it
     succeeds, into the wrong wiki. Ask first: ``GET /api/wikis`` echoes the
-    workspace the server resolved. Only needed when there is more than one to
-    resolve between; see `kahalaworkspace`.
+    workspace the server resolved. Skipped only when the token shows a single
+    workspace, which is all the server could resolve to; see `kahalaworkspace`.
     """
     wanted = lk.get("workspace", "")
     ask, wrong = kahalaworkspace.before_transfer(
@@ -887,8 +901,8 @@ def _confirm_workspace(lk: dict, token: str) -> str:
         return _unreachable(base_url, exc)
     if resp.status_code == 404:
         return (f"{base_url} can't say which workspace a request lands in -- it "
-                "may be an older Jamgraf Pro -- and this account is in more "
-                "than one. Nothing was sent.")
+                "may be an older Jamgraf Pro -- so it can't be confirmed that "
+                f"this goes to “{wanted}”. Nothing was sent.")
     if resp.status_code != 200:
         bad = _refusal(resp, lk, "workspace check")
         return bad["error"] if bad else "Unexpected answer."
