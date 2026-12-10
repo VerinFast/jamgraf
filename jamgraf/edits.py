@@ -88,13 +88,22 @@ def plan_replace_section(text: str, heading: str, new_markdown: str
 _SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
 
+# A cell boundary is a pipe that is not escaped. `\|` is how GFM puts a pipe
+# *inside* a cell -- it is the separator in `[[Bull Kade\|Sheriff "Bull" Kade]]`
+# -- and splitting on it cut that link in two and shifted every later column,
+# so editing one cell wrote into its neighbour (issue #78). This is the rule
+# markdown-it's own table parser uses: only the character immediately before
+# the pipe counts.
+_CELL_BOUNDARY = re.compile(r"(?<!\\)\|")
+
+
 def _split_row(line: str) -> list[str]:
     s = line.strip()
     if s.startswith("|"):
         s = s[1:]
-    if s.endswith("|"):
+    if s.endswith("|") and not s.endswith("\\|"):
         s = s[:-1]
-    return [c.strip() for c in s.split("|")]
+    return [c.strip() for c in _CELL_BOUNDARY.split(s)]
 
 
 def _find_tables(lines: list[str]) -> list[tuple[int, list[int]]]:
@@ -113,11 +122,10 @@ def _find_tables(lines: list[str]) -> list[tuple[int, list[int]]]:
     return tables
 
 
-def set_table_cell(markdown: str, table: int, row: int, col: int, value: str) -> str:
-    """Update one cell of the `table`-th GFM table (row 0 = header, 1+ = data)."""
-    lines = markdown.split("\n")
+def _locate_cell(lines: list[str], table: int, row: int, col: int
+                 ) -> tuple[int, list[str]]:
     tables = _find_tables(lines)
-    if table >= len(tables):
+    if not (0 <= table < len(tables)):
         raise ValueError("table not found")
     header_i, data = tables[table]
     row_lines = [header_i] + data
@@ -127,7 +135,44 @@ def set_table_cell(markdown: str, table: int, row: int, col: int, value: str) ->
     cells = _split_row(lines[li])
     if not (0 <= col < len(cells)):
         raise ValueError("column out of range")
-    cells[col] = value.replace("|", "\\|").replace("\n", " ").strip()
+    return li, cells
+
+
+def _cell_text(source: str) -> str:
+    """A cell's markdown as a person types it: the pipe unescaped.
+
+    `set_table_cell` escapes it again on the way back, so get -> set with
+    nothing changed is a fixed point. Handing out the escaped form instead
+    would have it escaped twice on save (`\\\\|`)."""
+    return source.replace("\\|", "|")
+
+
+def get_table_cell(markdown: str, table: int, row: int, col: int) -> str:
+    """The markdown source of one cell, for an editor to start from.
+
+    The inline editor used to start from the cell's *rendered text*, so saving
+    replaced `**[[Bull Kade\\|Sheriff "Bull" Kade]]**` with the words a reader
+    sees -- link and bold gone, and while labels were double-escaped at render,
+    a literal `&quot;` written into the source (issue #78)."""
+    li, cells = _locate_cell(markdown.split("\n"), table, row, col)
+    return _cell_text(cells[col])
+
+
+def set_table_cell(markdown: str, table: int, row: int, col: int, value: str,
+                   expect: str | None = None) -> str:
+    """Update one cell of the `table`-th GFM table (row 0 = header, 1+ = data).
+
+    `expect` is the cell's text as the editor was given it (`get_table_cell`).
+    When it no longer matches, the cell changed underneath the editor -- a
+    collaborator, an agent, or a row added above shifting the indexes -- and
+    the write is refused rather than landing on whatever now sits there."""
+    lines = markdown.split("\n")
+    li, cells = _locate_cell(lines, table, row, col)
+    if expect is not None and _cell_text(cells[col]) != expect:
+        raise ValueError("This cell changed since you opened it. Reload the "
+                         "page to see the current text; nothing was saved.")
+    cells[col] = value.replace("\\|", "|").replace("|", "\\|") \
+                      .replace("\n", " ").strip()
     lines[li] = "| " + " | ".join(cells) + " |"
     return "\n".join(lines)
 

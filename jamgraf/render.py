@@ -400,6 +400,15 @@ def render_markdown(markdown: str, resolver=None, allow_html: bool = False) -> s
     return linkify_wikilinks(_post_process(md.render(markdown or "")), resolver)
 
 
+def render_inline(markdown: str, resolver=None, allow_html: bool = False) -> str:
+    """One line of inline markdown -> HTML with no block wrapper: a table cell.
+
+    Same parser, same wikilink pass as `render_markdown`, so an edited cell
+    reads exactly as it will after a reload."""
+    md = _md_html if allow_html else _md
+    return linkify_wikilinks(_post_process(md.renderInline(markdown or "")), resolver)
+
+
 def pygments_css() -> str:
     return HtmlFormatter().get_style_defs(".highlight") if _HAS_PYGMENTS else ""
 

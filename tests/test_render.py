@@ -222,8 +222,8 @@ def test_raw_text_callers_still_get_their_label_escaped():
 
 
 def test_rendering_never_rewrites_the_source():
-    """The issue reported the stored markdown being mutated. It is not — and a
-    test says so, because the rendered page looked exactly as if it were."""
+    """Rendering never mutates the source. The issue's mutation was real, but it
+    came from the inline table-cell editor -- see tests/test_table_cell_edit.py."""
     md = '| a | **[[Bull Kade\\|Sheriff "Bull" Kade]]** |'
     before = md
     render.render_markdown(md)

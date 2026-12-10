@@ -1135,6 +1135,9 @@ class TableCell(BaseModel):
     row: int
     col: int
     value: str
+    # The cell's text as the editor was handed it. Optional only so an older
+    # page still open in a tab keeps working; the current editor always sends it.
+    old: str | None = None
 
 
 @app.get("/wiki/{slug}/section", response_class=HTMLResponse)
@@ -1163,6 +1166,19 @@ def section_save(slug: str, anchor: str = Form(...), markdown: str = Form(...)):
     return RedirectResponse(f"/wiki/{slug}#{anchor}", status_code=303)
 
 
+@app.get("/wiki/{slug}/table-cell")
+def table_cell_source(slug: str, table: int, row: int, col: int):
+    """A cell's markdown, for the inline editor to start from (issue #78)."""
+    page = store.get_page(slug)
+    if not page:
+        raise HTTPException(404, "Page not found")
+    try:
+        return {"ok": True,
+                "value": edits.get_table_cell(page["markdown"], table, row, col)}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 @app.post("/wiki/{slug}/table-cell")
 def table_cell_edit(slug: str, body: TableCell):
     page = store.get_page(slug)
@@ -1170,11 +1186,13 @@ def table_cell_edit(slug: str, body: TableCell):
         raise HTTPException(404, "Page not found")
     try:
         new_md = edits.set_table_cell(page["markdown"], body.table, body.row,
-                                      body.col, body.value)
+                                      body.col, body.value, expect=body.old)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    store.update_page(slug, page["title"], new_md, author="human")
-    return {"ok": True}
+    if new_md != page["markdown"]:
+        store.update_page(slug, page["title"], new_md, author="human")
+    value = edits.get_table_cell(new_md, body.table, body.row, body.col)
+    return {"ok": True, "value": value, "html": store.render_cell(value)}
 
 
 class ChatIn(BaseModel):
