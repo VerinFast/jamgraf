@@ -52,8 +52,12 @@ from . import appconfig, db, kahalaauth, secretstore, store, wikis
 from .vendor import wiki_interchange as wi
 
 # A real wiki is ~215 pages / ~57MB, so reads and writes get room while the
-# connect timeout stays short -- an unreachable host should fail quickly.
-_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=10.0)
+# connect timeout stays short -- an unreachable host should fail quickly. The
+# read timeout sits just past the hosted server's 600s load-balancer timeout
+# (good-place `jamgraf-pro-backendconfig.yaml`): Jamgraf Pro imports a push
+# inside the request, so the slow end is its answer, and giving up first would
+# turn a push that is still landing into "couldn't reach".
+_TIMEOUT = httpx.Timeout(connect=10.0, read=660.0, write=300.0, pool=10.0)
 
 _UA = "Jamgraf"
 
@@ -503,10 +507,12 @@ def _push(slug: str, full: bool = False) -> dict:
                 resp = client.post(
                     url, headers=_auth(token),
                     files={"file": (f"{slug}.zip", fh, "application/zip")})
+        except httpx.ReadTimeout:
+            return _err(_unconfirmed(lk["base_url"], "no answer in time"))
         except httpx.HTTPError as exc:
             return _err(_unreachable(lk["base_url"], exc))
 
-    bad = _refusal(resp, lk, "push")
+    bad = _refusal(resp, lk, "push", uploaded=True)
     if bad:
         return bad
     summary = _json(resp)
@@ -650,11 +656,13 @@ def _push_incremental(slug: str, lk: dict, token: str) -> dict:
                 f"{base}/wiki-updates",
                 headers={**_auth(token), "Content-Type": "application/json"},
                 content=payload)
+    except httpx.ReadTimeout:
+        return _err(_unconfirmed(lk["base_url"], "no answer in time"))
     except httpx.HTTPError as exc:
         return _err(_unreachable(lk["base_url"], exc))
     if resp.status_code == 409:
         return _fallback(_OLD_PEER)      # version gate refused it: use the bundle
-    bad = _refusal(resp, lk, "push")
+    bad = _refusal(resp, lk, "push", uploaded=True)
     if bad:
         return bad
     return {"ok": True, "error": "", "action": "push", "mode": "incremental",
@@ -813,8 +821,13 @@ def _signed_out() -> str:
     return "You aren't signed in to Jamgraf Pro, or the sign-in has expired."
 
 
-def _refusal(resp, lk: dict, action: str, streaming: bool = False) -> dict | None:
-    """Turn a non-200 into a sentence that says what to do. None when it's fine."""
+def _refusal(resp, lk: dict, action: str, streaming: bool = False,
+             uploaded: bool = False) -> dict | None:
+    """Turn a non-200 into a sentence that says what to do. None when it's fine.
+
+    ``uploaded`` marks the request that carried the content itself, where a
+    gateway error can't be read as "nothing happened" (see `_unconfirmed`).
+    """
     code = resp.status_code
     if code == 200:
         return None
@@ -870,6 +883,14 @@ def _refusal(resp, lk: dict, action: str, streaming: bool = False) -> dict | Non
                     f"merging it: {_reason(resp)}. Nothing changed on either "
                     "side. This means the two ends are on different "
                     "wiki-interchange versions.")
+    if code in _GATEWAY_GAVE_UP:
+        # The load balancer's answer, not the server's: it stopped waiting or
+        # had nowhere healthy to send the request. The body is its HTML page.
+        if uploaded:
+            return _err(_unconfirmed(lk["base_url"], f"its gateway answered {code}"))
+        return _err(f"{lk['base_url']} answered {code} to the {action}: the "
+                    "server didn't respond in time or is restarting. Nothing "
+                    "changed here, and trying again is safe.")
     return _err(f"Jamgraf Pro answered {code} to the {action}: {_reason(resp)}")
 
 
@@ -904,6 +925,26 @@ def _counts(summary: dict) -> str:
     if isinstance(skipped, list) and skipped:
         bits.append(f"{len(skipped)} skipped")
     return ", ".join(bits)
+
+
+# 502 Bad Gateway, 503 Service Unavailable, 504 Gateway Timeout: what a load
+# balancer says when it gives up on the server. Google's answers 502 when its
+# backend timeout runs out, which is how a long push used to read.
+_GATEWAY_GAVE_UP = (502, 503, 504)
+
+
+def _unconfirmed(base_url: str, why: str) -> str:
+    """A push whose content was sent but whose result never came back.
+
+    Jamgraf Pro imports a push inside the request and keeps going when the
+    gateway stops waiting, so "refused" would be a false promise that nothing
+    changed there. What is true: it may have landed, sending it again is safe
+    because a push only merges, and this machine is untouched.
+    """
+    return (f"{base_url} didn't confirm the push ({why}). It may still have "
+            "landed — Jamgraf Pro finishes an import even when the reply is "
+            "lost. Pushing again is safe: a push only merges, so nothing is "
+            "duplicated or deleted. Nothing changed here.")
 
 
 def _unreachable(base_url: str, exc: Exception) -> str:

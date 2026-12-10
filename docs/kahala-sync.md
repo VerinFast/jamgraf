@@ -300,6 +300,8 @@ actions from the reader.
 | 404 | No such wiki *that this account can see* — Jamgraf Pro answers identically for a wiki that doesn't exist and one in another tenant, so the message names both possibilities |
 | 409 | Refused as incompatible rather than merged; the two ends are on different interchange versions |
 | Unreachable host | Named, with "nothing was changed here" |
+| 502/503/504 on a pull or before anything was sent | The server's gateway gave up or it is restarting; nothing changed, trying again is safe — never the load balancer's HTML page |
+| 502/503/504, or no answer in time, **after a push was sent** | "Didn't confirm the push … it may still have landed … pushing again is safe" — see below |
 | A bundle that fails its gates | "Refused rather than merged" — the dry run reads the whole payload first, so nothing local changed |
 | A bundle whose **local writes** fail | "Only partly merged … running the same transfer again finishes it" — see below |
 
@@ -310,6 +312,19 @@ never deleted, each one an ordinary versioned page, and re-running the same
 transfer completes it. `store.import_wiki_bundle` reports when it begins writing
 so the two cases can say different things; calling both of them "refused" would
 be the comforting sentence rather than the true one.
+
+A push whose reply never came is the other. Jamgraf Pro imports a push inside
+the request, behind Google's load balancer, and the balancer answers 502 when it
+stops waiting — while the server carries on importing. So a gateway error (or a
+read timeout) on the request that *carried the content* is reported as
+unconfirmed, not refused: it may have landed, nothing here changed, and pushing
+again is safe because a push only merges. The same status on a pull, or on the
+state-vector probe before anything was sent, really does mean nothing happened,
+and says so. The client's read timeout (660s) sits just past the hosted
+balancer's 600s (good-place `jamgraf-pro-backendconfig.yaml`), so the slow end is
+the server's answer rather than our patience. Before that BackendConfig the
+balancer used GCE's 30s default, which is why a real wiki's push reported 502.
+`tests/test_push_gateway_errors.py` pins each case.
 
 ### A wiki's name on Jamgraf Pro is one path segment
 
