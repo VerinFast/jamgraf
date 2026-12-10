@@ -221,6 +221,20 @@ If recording the stamp fails after a transfer succeeded, the transfer is still
 reported as a success with a note — failing it would invite a retry of a push
 that worked.
 
+* `pull_started` / `push_started` — written by `wikis.begin_sync` **before** any
+  data moves and cleared when the transfer reports back either way. One still
+  present means the transfer is running (here or in the MCP server), or the
+  process stopped after the data moved and before the stamp was written. The
+  pane says it "hasn't reported back" and may have landed, never "never".
+
+The registry is one JSON file written by two processes — the app and the MCP
+server Claude starts — each loading it whole, changing one entry and writing it
+back. `wikis._registry()` holds a file lock beside it (`wikis.json.lock`) as
+well as the thread lock, so neither process's save erases the other's. A copy
+of the MCP server started before this version runs the old code until Claude
+restarts it, and its transfers are not stamped meanwhile; that cannot be fixed
+from here.
+
 ## One sign-in per install
 
 The sign-in is app-global and keyed by **issuer** (`kahala:{issuer}` in the

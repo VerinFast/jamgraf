@@ -162,6 +162,11 @@ def status(slug: str) -> dict:
         "last_pull": lk.get("last_pull") or "",
         "last_push": lk.get("last_push") or "",
         "tracked": bool(lk.get("linked_at")),
+        # A transfer that began and never reported back: still running (here
+        # or in the MCP server), or stopped after the data moved and before
+        # it was written down. Either way not "never".
+        "pull_started": lk.get("pull_started") or "",
+        "push_started": lk.get("push_started") or "",
         "signed_in": kahalaauth.signed_in() if can else False,
         "can_sign_in": can,
         "reason": why,
@@ -192,7 +197,7 @@ def push(slug: str, full: bool = False) -> dict:
     can say when this wiki last went up rather than only that it could.
     """
     used = wikis.get_link(slug)        # read before: the stamp is for *this* link
-    return _recorded(slug, "push", _push(slug, full), used)
+    return _tracked(slug, "push", lambda: _push(slug, full), used)
 
 
 def pull(slug: str, full: bool = False) -> dict:
@@ -203,7 +208,32 @@ def pull(slug: str, full: bool = False) -> dict:
     (issue #101).
     """
     used = wikis.get_link(slug)        # read before: the stamp is for *this* link
-    return _recorded(slug, "pull", _pull(slug, full), used)
+    return _tracked(slug, "pull", lambda: _pull(slug, full), used)
+
+
+def _tracked(slug: str, action: str, run, used: dict | None) -> dict:
+    """Run a transfer between `wikis.begin_sync` and its outcome.
+
+    The mark goes down before any data moves and comes off when the result
+    is known, so a process stopped in between leaves "didn't report back"
+    on the link rather than nothing -- which the pane would read as never.
+    """
+    where = (used["base_url"], used["remote"]) if used else None
+    if where:
+        try:
+            wikis.begin_sync(slug, action, *where)
+        except Exception:                 # pragma: no cover - disk trouble
+            pass                          # the transfer matters more than the mark
+    out = None
+    try:
+        out = run()
+    finally:
+        if where and not (out or {}).get("ok"):
+            try:
+                wikis.end_sync(slug, action, *where)
+            except Exception:             # pragma: no cover - disk trouble
+                pass
+    return _recorded(slug, action, out, used)
 
 
 def _recorded(slug: str, action: str, out: dict,
