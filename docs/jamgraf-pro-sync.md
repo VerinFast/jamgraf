@@ -1,16 +1,26 @@
-# Syncing with Kahala
+# Syncing with Jamgraf Pro
 
-Kahala is the multi-tenant, server-side half of the same wiki (good-place
-`services/kahala`). Jamgraf can **link** a local wiki to one there, **push** it
+> **The name.** Everything here — what a person reads, this app's files
+> (`jamgraf/jamgrafpro.py`, `jamgrafproauth.py`, `templates/jamgraf_pro.html`)
+> and this doc — says **Jamgraf Pro** (issue #116). The one place the server's
+> build-time code name survives is in addresses other things hold, which keep
+> their value as rule 13's old names do: the routes `/kahala/*`, the MCP tools
+> `kahala_status` / `kahala_push` / `kahala_pull` (agents' allow-lists name
+> them), the `kahala` key in `wikis.json`, and the config keys `kahala_issuer` /
+> `kahala_client_id`. (good-place's service was `services/kahala`; it is now
+> `services/jamgraf-pro`.) Where those appear below, they are addresses.
+
+Jamgraf Pro is the multi-tenant, server-side half of the same wiki (good-place
+`services/jamgraf-pro`). Jamgraf can **link** a local wiki to one there, **push** it
 up, **pull** it back down, or **clone** a remote wiki into a new local one.
 
-Both ends speak the shared, version-gated `wiki-interchange` format — Kahala
+Both ends speak the shared, version-gated `wiki-interchange` format — Jamgraf Pro
 through `packages/wiki-interchange`, Jamgraf through its
 [vendored copy](vendoring.md) — so nothing here invents a protocol. This is only
 the wire and the credential.
 
-* `jamgraf/kahala.py` — the link record and the transfers.
-* `jamgraf/kahalaauth.py` — OpenID Connect, authorization code + PKCE.
+* `jamgraf/jamgrafpro.py` — the link record and the transfers.
+* `jamgraf/jamgrafproauth.py` — OpenID Connect, authorization code + PKCE.
 * `jamgraf/secretstore.py` — the OS credential store, and the refusal to use
   anything else. `jamgraf/wincreds.py` is its Windows backend.
 
@@ -20,7 +30,7 @@ Content, and only content (CLAUDE.md rule 7): pages as canonical Y.Docs, the
 hierarchy **by slug**, manual order and starred flags, custom elements,
 templates with their metadata schemas, and one copy of each distinct image blob.
 
-Never `tenant_id` or `wiki_id`. Kahala re-attaches those from the caller's own
+Never `tenant_id` or `wiki_id`. Jamgraf Pro re-attaches those from the caller's own
 server-resolved scope, and the format's `ServerFieldLeakError` guard refuses a
 payload carrying them — so a local push cannot steer where it lands or escalate
 into another tenant's wiki. Embeddings are never shipped either: they are
@@ -32,9 +42,9 @@ This is the single most important thing to understand about the feature, and the
 UI says it next to the buttons rather than only here.
 
 A snapshot round-trip merges by slug on both ends. A push adds and updates pages
-on Kahala and removes nothing there; a pull does the same locally. So:
+on Jamgraf Pro and removes nothing there; a pull does the same locally. So:
 
-* a page you deleted locally is **still on Kahala** after a push, and
+* a page you deleted locally is **still on Jamgraf Pro** after a push, and
 * the next pull **brings it back**.
 
 Calling this "upload" or "sync" would set up exactly the surprise issue #58
@@ -75,12 +85,12 @@ question.
 A genuine error — 403, 404, an unreachable host — is **reported, not retried**
 as a full transfer. Falling back on a real failure just fails again, slower.
 
-*Transfer the whole wiki instead* in the Kahala pane forces the full path by
+*Transfer the whole wiki instead* in the Jamgraf Pro pane forces the full path by
 hand, and the MCP tools take `full=True` for the same reason.
 
 ## Signing in
 
-Kahala authenticates against Keycloak natively (good-place decision D5), so
+Jamgraf Pro authenticates against Keycloak natively (good-place decision D5), so
 Jamgraf is an OIDC **public client**: `good-place-waikiki`, standard flow with
 PKCE S256 and **no client secret**. A desktop binary cannot keep a secret —
 anyone holding the `.app` holds it — so PKCE, not a secret, is what binds an
@@ -95,7 +105,7 @@ route on Jamgraf's own server. Two reasons:
   scheme and intercept the code. Jamgraf's `jamgraf://` scheme is an
   [allow-list of page destinations](deep-links.md) precisely because it is an
   unauthenticated external input; an auth callback has no business going through
-  it, and an early draft of the Kahala-side chart registered a
+  it, and an early draft of the Jamgraf Pro-side chart registered a
   `goodplace-jamgraf://` scheme that no build of this app has ever claimed.
 
 The redirect URI always uses `127.0.0.1`, never `config.HOST`, which becomes
@@ -142,7 +152,7 @@ The two obvious alternatives are both wrong:
 
 The link record (address + remote wiki name) is not secret and lives in
 `data/wikis.json`, in the registry entry for the wiki. That is still *outside*
-the wiki file, so a shared wiki does not carry a pointer at your Kahala.
+the wiki file, so a shared wiki does not carry a pointer at your Jamgraf Pro.
 
 ### What the Keychain actually buys
 
@@ -170,47 +180,123 @@ exists to prevent.
 
 ## The slug, not the display name
 
-Kahala's *Wikis* page shows both — `StartupOS /startupos` — and the interchange
+Jamgraf Pro's *Wikis* page shows both — `StartupOS /startupos` — and the interchange
 wire addresses a wiki by its **slug**. Link to the display name and the push
 404s, which reads like a permissions problem and arrives long after the mistake
 was made.
 
-Both sides derive slugs with the same `slugify`, so `kahala.link` refuses a
+Both sides derive slugs with the same `slugify`, so `jamgrafpro.link` refuses a
 non-slug name *where it is typed* and names the slug it will be. The push 404
 carries the same hint, for links made before that check existed. Neither
-auto-corrects: if the wiki's slug collided when it was created, Kahala's is
+auto-corrects: if the wiki's slug collided when it was created, Jamgraf Pro's is
 `startupos-2` and guessing would send the push somewhere real and wrong.
+
+## Linked is not synced
+
+`jamgrafpro.link` validates the address and the name and writes them to
+`wikis.json`. Unless it was asked to create the remote wiki (below), it never
+contacts the server, and neither does signing in. So
+"linked" is a statement about this machine's configuration — and when it was the
+whole status line, a wiki linked an hour ago and one synced for months read
+identically. An empty local wiki with a link read as "linked, therefore synced,
+therefore the remote is empty too" (issue #101). Nothing had ever been pulled.
+
+The link record now carries three stamps, all UTC ISO strings:
+
+* `linked_at` — written by `wikis.set_link`;
+* `last_pull` / `last_push` — written by `wikis.record_sync`, which `jamgrafpro.push`
+  / `jamgrafpro.pull` call **only after the transfer reports ok** (a clone counts as
+  a first pull). A refusal, an unreachable host or a *partly merged* transfer
+  stamps nothing.
+
+`jamgrafpro.status()` exposes all three plus `tracked`, and the pane says **never
+pulled** outright when there is no `last_pull`. `tracked` exists because there
+are two kinds of empty: a link made by this version with no `last_pull` was never
+pulled, while a link made *before* Jamgraf kept a record may have been pulled a
+hundred times — calling that "never" would replace one false statement with
+another, so the pane says *no pull on record* instead.
+
+Re-linking to the **same** remote keeps the history; pointing the link at a
+different remote drops it, because a pull of one wiki says nothing about another.
+If recording the stamp fails after a transfer succeeded, the transfer is still
+reported as a success with a note — failing it would invite a retry of a push
+that worked.
+
+* `pull_started` / `push_started` — written by `wikis.begin_sync` **before** any
+  data moves and cleared when the transfer reports back either way. One still
+  present means the transfer is running (here or in the MCP server), or the
+  process stopped after the data moved and before the stamp was written. The
+  pane says it "hasn't reported back" and may have landed, never "never".
+
+The registry is one JSON file written by two processes — the app and the MCP
+server Claude starts — each loading it whole, changing one entry and writing it
+back. `wikis._registry()` holds a file lock beside it (`wikis.json.lock`) as
+well as the thread lock, so neither process's save erases the other's. A copy
+of the MCP server started before this version runs the old code until Claude
+restarts it, and its transfers are not stamped meanwhile; that cannot be fixed
+from here.
 
 ## One sign-in per install
 
 The sign-in is app-global and keyed by **issuer** (`kahala:{issuer}` in the
 Keychain), while a *link* is per wiki and carries its own base URL. So every
-linked wiki uses the same identity, and a Kahala on a different sign-in server
+linked wiki uses the same identity, and a Jamgraf Pro on a different sign-in server
 needs `kahala_issuer` changed in `app_config.json` and a fresh sign-in.
 
-That asymmetry is a real gap — if you choose which Kahala to push to, you should
+That asymmetry is a real gap — if you choose which Jamgraf Pro to push to, you should
 choose which one you are signed in to — and the pane now at least *names* the
 server rather than saying "Signed in." with nothing to check it against. The
 Keychain already keys by issuer, so several identities can coexist; what is
 missing is carrying the issuer on the link and threading it through
-`kahalaauth`.
+`jamgrafproauth`.
 
-## A push cannot create the wiki on Kahala
+## Creating the wiki there, and finding the ones that exist
 
-The wiki has to exist there first. This is not a gap we chose: creating one is
-`POST /wikis/create`, a **session-authenticated browser form**, and Kahala only
-accepts a bearer token on `/api/*` (`oidc.py`, the middleware's
-`path.startswith("/api/")` gate). The credential Jamgraf holds cannot reach that
-route, so there is nothing to automate against.
+A push imports into a wiki that must already exist. Until Jamgraf Pro grew
+`PUT /api/interchange/wikis/{wiki}` (good-place #176) the only way to make one
+was `POST /wikis/create`, a session-authenticated browser form our bearer token
+can't reach, so the pane sent people off to do it by hand — and a link to a
+wiki that wasn't there surfaced hours later as a push 404 (issue #114).
 
-So the pane says so plainly, and *Open Kahala…* sends you to that server's own
-*Wikis* page — in the browser you are already signed in to, via the same
-`data-open-url` hook the app uses for PDFs. Create it there, then link to the
-name Kahala gives it. Note that Kahala derives the slug from the name you type,
-so the two can differ; the link wants the slug.
+Now `jamgrafpro.create_remote` and `jamgrafpro.link(..., create=True)` make it:
 
-Automating this properly needs an `/api/*` creation route on Kahala, which is
-server-side work tracked separately.
+* **Idempotent.** 201 when it made one, 200 when it was already there; the pane
+  says which. Pressing *Create it there* on a wiki that exists is harmless.
+* **The link is recorded only once the server says the wiki is there.** A
+  refused create (403: only an owner or admin of the workspace may; 400: not a
+  slug) links nothing, which is the whole point.
+* **The server's slug wins.** It is used verbatim and named in the reply, and
+  that is what gets recorded. A reply naming something we couldn't address is
+  refused rather than stored.
+* **An older server says so.** No route there answers with the framework's own
+  `Not Found` / `Method Not Allowed`, and the error points at its *Wikis* page,
+  which *Open Jamgraf Pro…* still opens.
+
+**The picker** (issue #117) is `jamgrafpro.remote_wikis`, reading `GET /api/wikis`.
+It answers for the caller's **workspace** (tenant) and names it, so the pane says
+*where* a link will land instead of leaving people to guess (issue #107 asked
+for exactly that indication); each entry says which local wiki is already linked
+to it, so the picker offers *Linked to …* rather than a second clone. Two things
+are load-bearing:
+
+* **The route is a POST.** The address is the caller's and the request carries
+  our bearer token. Only POSTs under `/kahala` get the middleware's same-origin
+  check, so a GET would let any web page aim the token at a host it names —
+  the request is the damage, whether or not CORS hides the reply.
+* **Same-origin says who may ask, not where the token goes.** The pane looks a
+  list up as an address is typed, so an address that isn't `jamgrafpro.known_base`
+  (the default, or one some local wiki is already linked to) gets **no request**:
+  the answer is `confirm: true`, and the pane shows a button naming that host.
+  Only that click sends `confirm=1`. Without it, a pasted or mistyped address
+  would receive the token on a `change` event before anybody pressed Link.
+* **Names arrive as data.** The pane builds the list with `textContent`, and a
+  slug that `_bad_remote` would refuse is dropped rather than offered. Only the
+  newest lookup may draw, so a slow answer from an address typed earlier can't
+  replace the list for the one typed since.
+
+Choosing *which* workspace (for an account in several) is not done here: the
+server picks with `X-Kahala-Workspace`, honoured only when the caller's own
+`groups` claim carries it, and wiring that into a link is issue #107.
 
 ## Refusals
 
@@ -223,10 +309,12 @@ actions from the reader.
 | Not linked / not signed in | Which of the two it is, before any request is made |
 | **3xx redirect** | Reported, **never followed** — see below |
 | 401 | The sign-in was not accepted, and may have expired |
-| 403 | Signed in, but not an owner/admin of that wiki on Kahala |
-| 404 | No such wiki *that this account can see* — Kahala answers identically for a wiki that doesn't exist and one in another tenant, so the message names both possibilities |
+| 403 | Signed in, but not an owner/admin of that wiki on Jamgraf Pro |
+| 404 | No such wiki *that this account can see* — Jamgraf Pro answers identically for a wiki that doesn't exist and one in another tenant, so the message names both possibilities |
 | 409 | Refused as incompatible rather than merged; the two ends are on different interchange versions |
 | Unreachable host | Named, with "nothing was changed here" |
+| 502/503/504 on a pull or before anything was sent | The server's gateway gave up or it is restarting; nothing changed, trying again is safe — never the load balancer's HTML page |
+| 502/503/504, or no answer in time, **after a push was sent** | "Didn't confirm the push … it may still have landed … pushing again is safe" — see below |
 | A bundle that fails its gates | "Refused rather than merged" — the dry run reads the whole payload first, so nothing local changed |
 | A bundle whose **local writes** fail | "Only partly merged … running the same transfer again finishes it" — see below |
 
@@ -238,7 +326,20 @@ transfer completes it. `store.import_wiki_bundle` reports when it begins writing
 so the two cases can say different things; calling both of them "refused" would
 be the comforting sentence rather than the true one.
 
-### A wiki's name on Kahala is one path segment
+A push whose reply never came is the other. Jamgraf Pro imports a push inside
+the request, behind Google's load balancer, and the balancer answers 502 when it
+stops waiting — while the server carries on importing. So a gateway error (or a
+read timeout) on the request that *carried the content* is reported as
+unconfirmed, not refused: it may have landed, nothing here changed, and pushing
+again is safe because a push only merges. The same status on a pull, or on the
+state-vector probe before anything was sent, really does mean nothing happened,
+and says so. The client's read timeout (660s) sits just past the hosted
+balancer's 600s (good-place `jamgraf-pro-backendconfig.yaml`), so the slow end is
+the server's answer rather than our patience. Before that BackendConfig the
+balancer used GCE's 30s default, which is why a real wiki's push reported 502.
+`tests/test_push_gateway_errors.py` pins each case.
+
+### A wiki's name on Jamgraf Pro is one path segment
 
 The name is typed by the owner and goes straight into the interchange URL, so a
 name containing `/`, `\`, `?`, `#` or `%` — or `..` — is **refused when it is
@@ -251,18 +352,29 @@ that host, with the bearer token attached. A typo must be reported, not sent.
 `httpx` follows redirects by default, and a followed redirect **re-sends the
 `Authorization` header** to whatever host the response names. Since every
 request here carries a bearer token, that is a credential handed to a third
-party. Every client in `kahala.py` and `kahalaauth.py` sets
+party. Every client in `jamgrafpro.py` and `jamgrafproauth.py` sets
 `follow_redirects=False` and treats a 3xx as a refusal naming the location.
 
-`tests/test_kahala_sync.py` pins this by asserting the token never reaches the
+**The retired `kahala.<apex>` hosts** answer everything with a 301/308 to their
+`jamgraf.<apex>` twin, which used to mean every old link failed (issue #114).
+They are rewritten in `jamgrafpro.canonical_base` **before** a request exists, from
+the fixed table `jamgrafpro.LEGACY_HOSTS` — the same pairs as Jamgraf Pro's own
+`legacyHostRedirects` — and only on an exact https host match, so
+`kahala.verinfast.com.evil.com` is left alone. A link stored against an old host
+is rewritten on every read rather than in the registry. That table is the
+difference between "we know where this host went" and "a response told us to go
+somewhere", so widening it is a security decision, like
+`calendarfeed.ALLOWED_HOSTS`: the token goes wherever its right-hand side says.
+
+`tests/test_jamgraf_pro_sync.py` pins this by asserting the token never reaches the
 redirect target — flip that argument to `True` and the test goes red.
 
 ## Who may do what
 
-* **The person at the machine** may do everything, from the Kahala pane.
+* **The person at the machine** may do everything, from the Jamgraf Pro pane.
 * **A LAN guest may do none of it.** `/kahala` is in `auth._GUEST_DENY_PREFIX`.
   A guest who could reach `/kahala/link` or `/kahala/clone` could aim this
-  machine at a Kahala *they* name and push the owner's wiki to it — exfiltration,
+  machine at a Jamgraf Pro *they* name and push the owner's wiki to it — exfiltration,
   not misconfiguration.
 * **An agent (MCP)** gets `kahala_status`, `kahala_push` and `kahala_pull` (both
   taking `full`), and
@@ -280,37 +392,66 @@ redirect target — flip that argument to `True` and the test goes red.
   `Sec-Fetch-Site` (falling back to `Origin` vs `Host`) and refused when it did
   not come from Jamgraf's own pages. The check lives in the ASGI middleware, not
   in each route, so a route added later cannot forget it — and
-  `tests/test_kahala_sync.py` enumerates the routes off the app rather than by
+  `tests/test_jamgraf_pro_sync.py` enumerates the routes off the app rather than by
   hand for the same reason.
 
   The general gap is worth closing on its own terms; this PR guards the surface
   that turns it from local damage into exfiltration, and does not silently
   change how every other route behaves.
 
-Push and pull go through the same `kahala` module for both surfaces, per rule 5,
+Push and pull go through the same `jamgrafpro` module for both surfaces, per rule 5,
 so a human and an agent get the same transfer, the same gates and the same words.
 
 ## Configuration
 
-Both default to the good-place realm and are overridable in `app_config.json`
-for another deployment:
+All three default to the hosted Jamgraf Pro and are overridable in
+`app_config.json` for another deployment:
 
 | Key | Default |
 |---|---|
-| `kahala_issuer` | `https://app.kwirker.com/kc/realms/good-place` |
+| `kahala_issuer` | `https://delegate.verinfast.com/kc/realms/good-place` |
 | `kahala_client_id` | `good-place-waikiki` |
+| `kahala_base_url` | `https://jamgraf.verinfast.com` (only prefills the link form) |
 
-The Kahala address and remote wiki name are per-wiki and set in the UI.
+The Jamgraf Pro address and remote wiki name are per-wiki and set in the UI.
+
+**The issuer default changed** (issue #114). It used to be
+`app.kwirker.com/kc/realms/good-place`, an alias of the same Keycloak; the
+hosted Jamgraf Pro verifies `iss` against `delegate.verinfast.com/kc`, its
+canonical realm. Because the Keychain account is `kahala:{issuer}`, a bare change
+would have read as "everybody was signed out". So `jamgrafproauth._stored_refresh`
+reads the old default's entry as a fallback and **moves** it — rule 13's shape:
+read the old name, never write it. Three details: it only applies while relying
+on the default (a chosen `kahala_issuer` never borrows another realm's token); a
+move whose write fails keeps the old entry and still signs in; and **sign-out
+deletes under both**, or the next read would move the token straight back. If
+the realm turns the moved token down, `access_token` drops it like any other
+rejected token and the pane offers a fresh sign-in.
+
+**Not verified against production.** Whether the canonical realm accepts a
+refresh token that was issued through the alias has not been established. The
+one real attempt so far (a developer's own sign-in, 2026-12-03) was rejected,
+and that token may simply have expired. If the realm does reject alias-issued
+tokens, upgrading costs everyone one sign-in, the same as having no migration at
+all. Nothing worse happens, because a rejected token is dropped rather than
+retried.
 
 ## The far end
 
-Kahala's routes are in `services/kahala/kahala/routes/interchange.py`:
+Jamgraf Pro's routes are in `services/jamgraf-pro/jamgraf_pro/routes/interchange.py`
+(good-place; the service was `services/kahala` before its rename):
 
+* `PUT  /api/interchange/wikis/{wiki}` — create the push target (OWNER/ADMIN,
+  idempotent)
 * `GET  /api/interchange/wikis/{wiki}/snapshot` — clone/pull (streamed)
 * `POST /api/interchange/wikis/{wiki}/snapshot` — push (multipart, OWNER/ADMIN)
+* `GET/POST .../wiki-state-vector`, `.../wiki-changelog`, `.../wiki-updates` —
+  the incremental path
+* `GET  /api/wikis` (`routes/api_json.py`) — the picker's list, for the
+  caller's resolved workspace
 
 It enforces scope translation, the admin gate on bulk push, and the version gate
 server-side, because a peer cannot enforce them. The desktop client it admits —
 the public `good-place-waikiki` Keycloak client, whose audience mapper stamps
-`good-place-kahala` so Kahala's existing bearer acceptor takes it — is
+`good-place-kahala` so Jamgraf Pro's existing bearer acceptor takes it — is
 good-place/platform issue #63.

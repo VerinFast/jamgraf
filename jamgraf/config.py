@@ -201,8 +201,13 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = Path(env("DB") or DATA_DIR / "waikiki.db")
 # Each wiki is an isolated SQLite file under here — no cross-wiki links possible.
 WIKIS_DIR = DATA_DIR / "wikis"
-# Wikis created automatically on first run (besides migrated "main").
-SEED_WIKIS = ["Beaconlight", "Crosslake", "StartupOS"]
+# Wikis created automatically on first run (besides migrated "main"). Empty on
+# purpose (#117): first launch used to make empty Beaconlight / Crosslake /
+# StartupOS wikis, whose names are real wikis on Jamgraf Pro -- so a person
+# opened an empty "StartupOS", concluded sync was broken, and linked the wrong
+# wiki. A real one arrives by clone. Installs that already have them keep them:
+# they are the person's wikis now, and may hold their work.
+SEED_WIKIS: list[str] = []
 # Slug of the built-in Help wiki (seeded with help text + the AI system prompts).
 HELP_WIKI = "help"
 

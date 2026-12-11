@@ -71,18 +71,22 @@ def _snapshots() -> list:
 def list_backups() -> list[dict]:
     """Newest first: {name, when, wikis, bytes}.
 
-    Read while a backup may be running, so a folder or file that goes between
-    being listed and being measured is skipped rather than raised: rotation
-    removes old snapshots, and this feeds the page that reports a damaged wiki,
-    which must not fail on its way to telling someone where their backups are.
+    Read while a backup may be running. A run builds out of sight and is never
+    listed (`_snapshots`), but rotation removes old snapshots and a same-minute
+    rerun replaces files in place, so a file the glob just returned may already
+    be gone: it is left out rather than raised. The page that reports a damaged
+    wiki calls this at startup, exactly while the first run is going, and a
+    raise here put up the bare fallback page instead.
     """
     out = []
     for d in _snapshots():
-        try:
-            files = list(d.glob("*.db"))
-            size = sum(f.stat().st_size for f in files)
-        except FileNotFoundError:
-            continue
+        files, size = [], 0
+        for f in d.glob("*.db"):
+            try:
+                size += f.stat().st_size
+            except FileNotFoundError:
+                continue                  # removed by a run in progress
+            files.append(f)
         if not files:
             continue
         out.append({

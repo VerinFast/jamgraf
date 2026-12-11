@@ -1,4 +1,4 @@
-"""Secrets that must not live in a wiki file — currently the Kahala refresh token.
+"""Secrets that must not live in a wiki file — currently the Jamgraf Pro refresh token.
 
 Everything else Jamgraf remembers goes in one of two places: per-wiki rows in the
 wiki's own SQLite file, or ``app_config.json`` beside it. Neither can hold a
@@ -187,7 +187,7 @@ def get_secret(account: str) -> str | None:
     if _set(SERVICE, account, old) and _get(SERVICE, account) == old:
         _delete(LEGACY_SERVICE, account)
     else:
-        print("[jamgraf] could not move the Kahala sign-in to the new Keychain "
+        print("[jamgraf] could not move the Jamgraf Pro sign-in to the new Keychain "
               "entry; still using the old one, and will try again next time",
               file=sys.stderr)
     return old

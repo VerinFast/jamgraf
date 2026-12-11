@@ -125,7 +125,7 @@
           {# Was a bare ⚙ in the top row; it belongs with the other wiki-scoped
              actions rather than as its own icon. #}
           <a href="/wikis">Manage wikis</a>
-          <a href="/kahala">Kahala</a>
+          <a href="/kahala">Sync with Jamgraf Pro</a>
           {# Only when something is waiting: a queue nobody is using should not
              take up a permanent slot in the menu. #}
           {% if pending_reports %}
@@ -1166,52 +1166,99 @@
     }
 
     // Inline table-cell editing (view mode): a pencil in each cell.
+    //
+    // The editor starts from the cell's MARKDOWN, fetched from the server --
+    // never from its rendered text. Starting from textContent meant saving a
+    // cell, even unchanged, replaced `**[[Bull Kade\|Sheriff "Bull" Kade]]**`
+    // with the words on screen: link and bold gone, and (while labels were
+    // double-escaped at render) a literal `&quot;` in the source. Issue #78.
+    //
+    // Only tables the server stamped get pencils: `data-md-line` is where the
+    // table's source starts and `data-md-rev` a hash of it. Counting tables in
+    // the page instead numbers raw-HTML and transcluded tables too, and a pencil
+    // that counted wrong edits a different table than the one it sits on.
     if (window.JAMGRAF_PAGE) {
-      document.querySelectorAll('.content .rendered table').forEach(function (table, ti) {
+      document.querySelectorAll('.content .rendered table[data-md-line]').forEach(function (table) {
         table.querySelectorAll('tr').forEach(function (tr, ri) {
           tr.querySelectorAll('th,td').forEach(function (cell, ci) {
-            cell.setAttribute('data-val', cell.textContent.trim());
-            var p = document.createElement('button');
-            p.type = 'button'; p.className = 'cell-edit'; p.textContent = '✎';
-            p.title = 'Edit cell';
-            p.addEventListener('click', function (ev) {
-              ev.stopPropagation(); editTableCell(cell, ti, ri, ci);
-            });
-            cell.appendChild(p);
+            addCellPencil(cell, table, ri, ci);
           });
         });
       });
     }
-    function editTableCell(cell, t, r, c) {
-      var prev = cell.innerHTML, done = false;
-      var inp = document.createElement('input');
-      inp.type = 'text'; inp.className = 'cell-input';
-      inp.value = cell.getAttribute('data-val') || '';
-      cell.innerHTML = ''; cell.appendChild(inp); inp.focus(); inp.select();
-      function save() {
-        if (done) return; done = true;
-        fetch('/wiki/' + JAMGRAF_PAGE.slug + '/table-cell', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ table: t, row: r, col: c, value: inp.value })
-        }).then(function (r) { return r.json(); }).then(function (res) {
-          if (res.ok) {
-            cell.setAttribute('data-val', inp.value);
-            cell.textContent = inp.value;      // update in place — keeps scroll
-            var p = document.createElement('button');
-            p.type = 'button'; p.className = 'cell-edit'; p.textContent = '✎';
-            p.title = 'Edit cell';
-            p.addEventListener('click', function (ev) {
-              ev.stopPropagation(); editTableCell(cell, t, r, c);
-            });
-            cell.appendChild(p);
-          } else { cell.innerHTML = prev; alert(res.error || 'edit failed'); }
-        });
-      }
-      inp.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') { e.preventDefault(); save(); }
-        else if (e.key === 'Escape') { done = true; cell.innerHTML = prev; }
+    function addCellPencil(cell, table, r, c) {
+      var p = document.createElement('button');
+      p.type = 'button'; p.className = 'cell-edit'; p.textContent = '\u270e';
+      p.title = 'Edit cell';
+      p.addEventListener('click', function (ev) {
+        ev.stopPropagation(); editTableCell(cell, table, r, c);
       });
-      inp.addEventListener('blur', save);
+      cell.appendChild(p);
+      cell.wkPencil = p;     // ours, by reference: never matched by class, so
+                             // authored markup that happens to share it is safe
+    }
+    function showCell(cell, html, table, r, c) {
+      // innerHTML drops listeners, so the pencil is always a fresh one.
+      cell.innerHTML = html;
+      addCellPencil(cell, table, r, c);
+    }
+    function editTableCell(cell, table, r, c) {
+      if (cell.wkPencil && cell.wkPencil.parentNode === cell) cell.removeChild(cell.wkPencil);
+      var prev = cell.innerHTML;          // the cell's own content, pencil excluded
+      var where = 'line=' + encodeURIComponent(table.getAttribute('data-md-line')) +
+                  '&rev=' + encodeURIComponent(table.getAttribute('data-md-rev'));
+      var url = '/wiki/' + JAMGRAF_PAGE.slug + '/table-cell';
+      // A request that never answers would leave the cell with no editor and no
+      // word why: give up after 15s and say so.
+      var ctl = new AbortController();
+      var timer = setTimeout(function () { ctl.abort(); }, 15000);
+      fetch(url + '?' + where + '&row=' + r + '&col=' + c, { signal: ctl.signal })
+        .then(function (resp) { return resp.json(); })
+        .then(function (src) {
+          clearTimeout(timer);
+          if (!src.ok) {
+            showCell(cell, prev, table, r, c);
+            alert(src.error || 'This cell cannot be edited here.'); return;
+          }
+          var done = false;
+          var inp = document.createElement('input');
+          inp.type = 'text'; inp.className = 'cell-input';
+          inp.value = src.value;
+          cell.innerHTML = ''; cell.appendChild(inp); inp.focus(); inp.select();
+          function save() {
+            if (done) return; done = true;
+            if (inp.value === src.value) { showCell(cell, prev, table, r, c); return; }
+            fetch(url, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ line: Number(table.getAttribute('data-md-line')),
+                                     rev: table.getAttribute('data-md-rev'),
+                                     row: r, col: c, value: inp.value, old: src.value })
+            }).then(function (resp) { return resp.json(); }).then(function (res) {
+              if (res.ok) {
+                // The table's text changed, so its identity did: every pencil
+                // in it reads the new one when clicked.
+                if (res.rev) table.setAttribute('data-md-rev', res.rev);
+                showCell(cell, res.html, table, r, c);
+                if (res.note) alert(res.note);
+                return;
+              }
+              showCell(cell, prev, table, r, c); alert(res.error || 'edit failed');
+            }, function () {
+              showCell(cell, prev, table, r, c);
+              alert('The cell may not have been saved: the app did not answer. ' +
+                    'Reload the page to see what it holds.');
+            });
+          }
+          inp.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); save(); }
+            else if (e.key === 'Escape') { done = true; showCell(cell, prev, table, r, c); }
+          });
+          inp.addEventListener('blur', save);
+        }, function () {
+          clearTimeout(timer);
+          showCell(cell, prev, table, r, c);
+          alert('The cell could not be opened: the app did not answer.');
+        });
     }
 
     // Text size: scale the root font (all fonts are rem/em) so text grows and

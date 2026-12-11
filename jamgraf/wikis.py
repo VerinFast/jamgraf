@@ -10,17 +10,74 @@ each call so the web app and the (separate-process) MCP server always agree.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
 import threading
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config, db, render, structure
 
 _lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _registry():
+    """Hold ``wikis.json`` for one read-modify-write.
+
+    Two locks, because two kinds of writer share the file. ``_lock`` orders
+    this process's threads; the file lock orders *processes* -- the app and
+    the MCP server Claude starts are separate ones, and each loads the whole
+    registry, changes one entry and writes it all back. With only the thread
+    lock, whichever saved second wrote over the other's change: a sync stamp
+    gone, or a link the person had just replaced put back.
+
+    The lock is a separate file beside the registry, never ``wikis.json``
+    itself, which `_save` replaces by rename (and Windows will not rename a
+    file something holds open).
+    """
+    with _lock:
+        path = _registry_path().with_name("wikis.json.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            _hold(fd)
+            yield
+        finally:
+            try:
+                _release(fd)
+            finally:
+                os.close(fd)
+
+
+if os.name == "nt":                       # pragma: no cover - Windows only
+    import msvcrt
+
+    def _hold(fd: int) -> None:
+        # LK_LOCK retries for about ten seconds and then raises; a registry
+        # write takes milliseconds, so keep waiting rather than fail a save.
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError:
+                continue
+
+    def _release(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _hold(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _release(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _registry_path() -> Path:
@@ -96,7 +153,7 @@ def create_wiki(name: str) -> str:
     """Register a new wiki; returns its unique slug. The DB file is created
     lazily on first access (db.get_conn ensures the schema)."""
     base = slugify(name)
-    with _lock:
+    with _registry():
         reg = _load()
         existing = {w["slug"] for w in reg["wikis"]}
         slug, n = base, 2
@@ -126,7 +183,7 @@ def rename(slug: str, name: str) -> str:
     title = (name or "").strip()
     if not title:
         raise ValueError("A wiki needs a name")
-    with _lock:
+    with _registry():
         reg = _load()
         for w in reg["wikis"]:
             if w["slug"] == slug:
@@ -175,7 +232,7 @@ def plan_slug_change(slug: str, new_slug: str) -> str:
 def change_slug(slug: str, new_slug: str) -> str:
     """Change a wiki's slug: its URLs, and the name of its database file.
 
-    Returns the slug it now has. The display name and the Kahala link ride
+    Returns the slug it now has. The display name and the Jamgraf Pro link ride
     along unchanged — the link records a *remote* name, which this does not
     touch, so a renamed wiki still pushes and pulls where it always did.
 
@@ -244,7 +301,7 @@ def change_slug(slug: str, new_slug: str) -> str:
                     if a.exists():
                         a.rename(b)
                         moved.append((a, b))
-                with _lock:
+                with _registry():
                     reg = _load()
                     for w in reg["wikis"]:
                         if w["slug"] == slug:
@@ -327,7 +384,7 @@ def delete_wiki(slug: str) -> bool:
                 f = Path(str(db_path(slug)) + suffix)
                 if f.exists():
                     f.unlink()
-            with _lock:
+            with _registry():
                 reg = _load()
                 reg["wikis"] = [w for w in reg["wikis"] if w["slug"] != slug]
                 if reg.get("default") == slug:
@@ -348,13 +405,13 @@ def delete_wiki(slug: str) -> bool:
     return True
 
 
-# --- the Kahala link ---------------------------------------------------------
+# --- the Jamgraf Pro link ---------------------------------------------------------
 #
 # Which remote wiki a local one is linked to is a fact about *this install*, not
 # about the content, so it lives here in the registry and not in the wiki's own
 # settings table. That is not tidiness: `export_to` copies the whole .db file and
 # `store.export_wiki_bundle` reads from it, so a link recorded in the wiki would
-# travel to whoever you shared the wiki with and point their copy at your Kahala.
+# travel to whoever you shared the wiki with and point their copy at your Jamgraf Pro.
 #
 # Only the address and the remote slug live here -- never a credential. The
 # refresh token is in the Keychain (see `secretstore`), and nothing in this file
@@ -362,7 +419,7 @@ def delete_wiki(slug: str) -> bool:
 
 
 def get_link(slug: str) -> dict | None:
-    """The Kahala link for ``slug``, or None when it isn't linked."""
+    """The Jamgraf Pro link for ``slug``, or None when it isn't linked."""
     for w in _load()["wikis"]:
         if w["slug"] == slug:
             link = w.get("kahala")
@@ -371,20 +428,115 @@ def get_link(slug: str) -> dict | None:
 
 
 def set_link(slug: str, base_url: str, remote: str) -> bool:
-    """Link ``slug`` to the wiki ``remote`` on the Kahala at ``base_url``."""
-    with _lock:
+    """Link ``slug`` to the wiki ``remote`` on the Jamgraf Pro at ``base_url``.
+
+    Stamps ``linked_at``, and keeps the sync history only when the link still
+    names the same remote wiki: a ``last_pull`` recorded against one wiki says
+    nothing about another, and carrying it across would make a never-pulled
+    link read as synced -- the exact misreading issue #101 is about.
+
+    Re-saving a link made before the record existed keeps it *without* a
+    ``linked_at``: stamping one now would mark it tracked, and a tracked link
+    with no ``last_pull`` reads "never pulled" about a wiki that may have been
+    pulled for months.
+    """
+    base_url = base_url.rstrip("/")
+    with _registry():
         reg = _load()
         for w in reg["wikis"]:
             if w["slug"] == slug:
-                w["kahala"] = {"base_url": base_url.rstrip("/"), "remote": remote}
+                old = w.get("kahala") if isinstance(w.get("kahala"), dict) else {}
+                same = (old.get("base_url") == base_url
+                        and old.get("remote") == remote)
+                link = {"base_url": base_url, "remote": remote}
+                if not same:
+                    link["linked_at"] = _now()
+                elif old.get("linked_at"):
+                    link["linked_at"] = old["linked_at"]
+                if same:
+                    for key in _SYNC_KEYS:
+                        if old.get(key):
+                            link[key] = old[key]
+                w["kahala"] = link
                 _save(reg)
                 return True
     return False
 
 
+# "Linked" is a fact about this machine's configuration; these record that a
+# transfer actually *succeeded*, which is the thing a reader assumes "linked"
+# means (issue #101). Written only after the transfer reports ok.
+# ``pull_started``/``push_started`` mark a transfer that began and has not yet
+# reported back. Cleared when it finishes either way, so one still present
+# means it is running -- or the process stopped between moving the data and
+# writing it down, which the pane must not call "never".
+_SYNC_KEYS = ("last_pull", "last_push", "pull_started", "push_started")
+
+
+def record_sync(slug: str, action: str, base_url: str | None = None,
+                remote: str | None = None) -> bool:
+    """Note that a ``pull`` or ``push`` of ``slug`` just succeeded.
+
+    A no-op for a wiki that isn't linked (or no longer is): the stamp belongs to
+    the link, and a link forgotten mid-transfer should stay forgotten. Given the
+    ``base_url``/``remote`` the transfer actually used, it is also a no-op when
+    the link was pointed somewhere else meanwhile -- stamping the new link would
+    claim a sync with a wiki nobody contacted.
+    """
+    key = {"pull": "last_pull", "push": "last_push"}.get(action)
+    if key is None:
+        raise ValueError(f"not a sync action: {action!r}")
+    return _stamp_link(slug, base_url, remote, set_key=key,
+                       drop_key=f"{action}_started")
+
+
+def begin_sync(slug: str, action: str, base_url: str, remote: str) -> bool:
+    """Note that a ``pull`` or ``push`` is starting, before any data moves.
+
+    If the process stops after the transfer but before `record_sync`, this is
+    what is left: the pane says the transfer didn't report back and may have
+    landed, rather than "never pulled" about a wiki that was.
+    """
+    if action not in ("pull", "push"):
+        raise ValueError(f"not a sync action: {action!r}")
+    return _stamp_link(slug, base_url, remote, set_key=f"{action}_started")
+
+
+def end_sync(slug: str, action: str, base_url: str, remote: str) -> bool:
+    """Clear `begin_sync`'s mark for a transfer that reported back failing."""
+    if action not in ("pull", "push"):
+        raise ValueError(f"not a sync action: {action!r}")
+    return _stamp_link(slug, base_url, remote, drop_key=f"{action}_started")
+
+
+def _stamp_link(slug: str, base_url: str | None, remote: str | None,
+                set_key: str = "", drop_key: str = "") -> bool:
+    with _registry():
+        reg = _load()
+        for w in reg["wikis"]:
+            lk = w.get("kahala")
+            if w["slug"] == slug and isinstance(lk, dict):
+                if base_url is not None and (
+                        lk.get("base_url") != base_url.rstrip("/")
+                        or lk.get("remote") != remote):
+                    return False
+                if set_key:
+                    lk[set_key] = _now()
+                if drop_key:
+                    lk.pop(drop_key, None)
+                _save(reg)
+                return True
+    return False
+
+
+def _now() -> str:
+    """UTC, to the second, in the ISO form ``render.time_ago`` reads."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def clear_link(slug: str) -> bool:
     """Forget ``slug``'s link. Content is untouched on both sides."""
-    with _lock:
+    with _registry():
         reg = _load()
         for w in reg["wikis"]:
             if w["slug"] == slug and w.pop("kahala", None) is not None:
@@ -559,7 +711,7 @@ def _bundle_manifest(src_path: str) -> dict | None:
 
     Two unrelated archives arrive through Open and they are not interchangeable.
     A Jamgraf *wiki file* wraps a whole SQLite database (``wiki.db``); a
-    wiki-*interchange bundle* — what Kahala's export and `export_wiki_bundle`
+    wiki-*interchange bundle* — what Jamgraf Pro's export and `export_wiki_bundle`
     both produce — carries ``manifest.json`` plus one ``pages/<slug>.snapshot``
     per page and no database at all. Only the format tag tells them apart, so
     this reads that and nothing else: the version gate, the content-only guard
@@ -592,7 +744,7 @@ def _import_bundle(src_path: str, display: str) -> str:
     A bundle is not a wiki *file*, so there is nothing to copy into place: the
     pages are interchange snapshots, not rows. We register an empty wiki and let
     ``store.import_wiki_bundle`` merge the bundle into it through the ordinary
-    repository path — the same call Kahala's pull makes (rule 7), so pages are
+    repository path — the same call Jamgraf Pro's pull makes (rule 7), so pages are
     rendered, versioned and re-embedded locally exactly as they are on a sync.
     That is also why this path does **not** end in ``_reindex_import``: the
     embeddings were regenerated page by page as they landed, so there is no
@@ -665,7 +817,7 @@ def import_from(src_path: str, name: str | None = None) -> str:
     manifest = _bundle_manifest(src_path)
     if manifest is not None:
         # The bundle names the wiki it came from; the filename is incidental
-        # (Kahala's export lands as `<slug>-wiki-bundle.zip`), so the label wins
+        # (Jamgraf Pro's export lands as `<slug>-wiki-bundle.zip`), so the label wins
         # and the caller's name is only the fallback.
         label = str(manifest.get("label") or "").strip()
         return _import_bundle(
@@ -679,7 +831,7 @@ def import_from(src_path: str, name: str | None = None) -> str:
     if not db.is_wiki_db(src_path):
         raise ValueError("Not a Jamgraf wiki file (missing pages/settings tables)")
     base = slugify(display)
-    with _lock:
+    with _registry():
         reg = _load()
         existing = {w["slug"] for w in reg["wikis"]}
         slug, n = base, 2
@@ -995,7 +1147,7 @@ def ensure_help_wiki() -> None:
     """Register the built-in Help wiki if missing. Idempotent; safe from both the
     web app and the (separate-process) MCP server."""
     slug = config.HELP_WIKI
-    with _lock:
+    with _registry():
         reg = _load()
         if any(w["slug"] == slug for w in reg["wikis"]):
             return
@@ -1010,7 +1162,7 @@ def ensure_initialized() -> None:
     seed the named wikis. Idempotent."""
     if _load()["wikis"]:
         return
-    with _lock:
+    with _registry():
         reg = _load()
         if reg["wikis"]:
             return

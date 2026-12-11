@@ -44,8 +44,8 @@ _GUEST_DENY_EXACT = {
     "/logs/clear", "/debug", "/debug/clear", "/settings/style-refs",
     "/settings/models/add", "/settings/models/activate",
 }
-# "/kahala" covers the whole Kahala pane. A guest reaching it could push this
-# machine's wiki to a Kahala *they* name -- exfiltration, not misconfiguration --
+# "/kahala" covers the whole Jamgraf Pro pane. A guest reaching it could push this
+# machine's wiki to a Jamgraf Pro *they* name -- exfiltration, not misconfiguration --
 # or sign the owner's app in and out. Strictly owner-only.
 #
 # "/reports" is owner-only for a neighbouring reason: the agent bug-report queue
@@ -65,7 +65,7 @@ def same_origin(headers: dict) -> bool:
 
     Jamgraf has no CSRF tokens: loopback callers are owner, so any web page the
     user visits can POST to ``127.0.0.1`` and be obeyed. For the rest of the app
-    that is a known, accepted local-damage risk. For the Kahala routes it is
+    that is a known, accepted local-damage risk. For the Jamgraf Pro routes it is
     not the same risk at all -- a forged ``/kahala/link`` followed by a forged
     ``/kahala/push`` sends the user's entire wiki to a server the attacker
     names. That is exfiltration, so this surface is checked.

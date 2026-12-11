@@ -2,7 +2,7 @@
 {% block title %}{{ "Signed in" if signed_in else "Sign-in failed" }} — Jamgraf{% endblock %}
 {% block content %}
   <div class="article-head">
-    <h1>{{ "Signed in to Kahala" if signed_in else "Sign-in didn’t finish" }}</h1>
+    <h1>{{ "Signed in to Jamgraf Pro" if signed_in else "Sign-in didn’t finish" }}</h1>
   </div>
   {% if signed_in %}
     <p>You can close this tab — Jamgraf has the sign-in, and its own window has
@@ -11,6 +11,6 @@
       so it isn’t included when you save or share a wiki.</p>
   {% else %}
     <div class="banner err">{{ why }}</div>
-    <p>Nothing was saved. Try again from the Kahala pane in Jamgraf.</p>
+    <p>Nothing was saved. Try again from the Jamgraf Pro pane in Jamgraf.</p>
   {% endif %}
 {% endblock %}
