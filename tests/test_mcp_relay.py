@@ -49,6 +49,12 @@ def send(m):
     with out:
         sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
 
+def work(mid, secs):
+    # A tool on a worker thread, as FastMCP runs sync tools: not a daemon, so
+    # the process finishes it before exiting. Cancelled, it is never answered.
+    time.sleep(secs)
+    note(f"work done {json.dumps(mid)}")
+
 def ask_later(secs):
     time.sleep(secs)
     send({"jsonrpc": "2.0", "id": "late", "method": "roots/list", "params": {}})
@@ -61,6 +67,14 @@ for line in sys.stdin:
         note(f"answered {json.dumps(mid)} {json.dumps(m.get('result'))}")
         continue
     if meth == "initialize":
+        if os.environ.get("FAKE_PING_ON_INIT") == "1" and version != "1":
+            # Ping the client before answering, and wait for its reply.
+            send({"jsonrpc": "2.0", "id": "srv-ping", "method": "ping"})
+            while True:
+                nxt = json.loads(sys.stdin.readline())
+                if nxt.get("method") is None:
+                    break
+            note("ping answered")
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {"listChanged": True},
@@ -91,6 +105,8 @@ for line in sys.stdin:
     elif meth == "slow":
         time.sleep(m["params"]["secs"])
         send({"jsonrpc": "2.0", "id": mid, "result": {"pid": pid, "version": version}})
+    elif meth == "work":
+        threading.Thread(target=work, args=(mid, m["params"]["secs"])).start()
     elif meth == "silent":
         pass        # never answers, as a request the client cancels may not
     elif meth == "crash":
@@ -133,7 +149,8 @@ argv = json.loads(os.environ["RELAY_CHILD_ARGV"])
 relay = mcprelay.Relay(argv, dict(os.environ), fingerprint=fingerprint,
                        snapshot=fingerprint,
                        settle=float(os.environ.get("RELAY_SETTLE", "0.2")),
-                       init_timeout=60, stop_timeout=10)
+                       init_timeout=float(os.environ.get("RELAY_INIT_TIMEOUT", "60")),
+                       stop_timeout=float(os.environ.get("RELAY_STOP_TIMEOUT", "10")))
 before = set(sys.modules)
 code = relay.run()
 pathlib.Path(os.environ["RELAY_IMPORTS"]).write_text(
@@ -379,6 +396,111 @@ def test_a_cancelled_call_does_not_hold_off_upgrades(fake):
     fake.upgrade("2")
     assert c.call(41, "whoami")["result"]["version"] == "2"
     assert c.hang_up() == 0
+
+
+def test_cancelled_work_is_left_to_finish_when_the_server_is_replaced(fake):
+    """A cancel is never answered, so nothing says when the work stopped. The
+    old server is told to stop and left to exit on its own — killed on a
+    timeout, an import or a pull would be cut off halfway."""
+    c = fake.start(RELAY_STOP_TIMEOUT="0.3")
+    c.handshake()
+    c.send({"id": 50, "method": "work", "params": {"secs": 3}})
+    fake.wait_for_log("got work 50")
+    c.send({"method": "notifications/cancelled", "params": {"requestId": 50}})
+    fake.wait_for_log("got notifications/cancelled")
+    fake.upgrade("2")
+    started = time.monotonic()
+    assert c.call(51, "whoami")["result"]["version"] == "2"
+    assert time.monotonic() - started < 2.5, "the new server waited on the old one"
+    fake.wait_for_log("work done 50", timeout=20)
+    assert c.hang_up() == 0
+
+
+def test_hanging_up_mid_call_does_not_cut_the_call_off(fake):
+    c = fake.start(RELAY_STOP_TIMEOUT="0.3")
+    c.handshake()
+    c.send({"id": 60, "method": "work", "params": {"secs": 2}})
+    fake.wait_for_log("got work 60")
+    assert c.hang_up() == 0
+    fake.wait_for_log("work done 60", timeout=20)
+
+
+def test_a_new_server_may_ping_the_client_before_it_finishes_starting(fake):
+    """The replayed handshake waits for the new server; the client's answer to
+    its ping must still get through, or the restart times out and fails."""
+    c = fake.start(FAKE_PING_ON_INIT="1", RELAY_INIT_TIMEOUT="5")
+    c.handshake()
+    c.call(1, "whoami")
+    fake.upgrade("2")
+    c.send({"id": 2, "method": "whoami", "params": {}})
+    ping = c.wait_for(lambda m: m.get("method") == "ping", timeout=10)
+    c.send({"id": 3, "method": "whoami", "params": {}})   # arrives mid-handshake
+    c.send({"id": ping["id"], "result": {}})
+    assert c.reply(2, timeout=10)["result"]["version"] == "2"
+    assert c.reply(3, timeout=10)["result"]["version"] == "2", \
+        "a request sent while the handshake was pending was lost"
+    fake.wait_for_log("ping answered")
+    assert c.hang_up() == 0
+
+
+STALE_DRIVER = r'''
+import os, pathlib, sys
+from jamgraf import mcprelay
+root = pathlib.Path(os.environ["PKG"])
+fp = lambda: mcprelay._walk(root, mcprelay._source)
+sys.exit(mcprelay.Relay([sys.executable, "-m", "stalepkg.server"],
+                        dict(os.environ), fingerprint=fp, snapshot=fp,
+                        settle=0.2, source_root=root).run())
+'''
+
+STALE_SERVER = r'''
+import json, sys
+from stalepkg import impl
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {},
+                  "serverInfo": {"name": "stale", "version": impl.VERSION}}
+    elif m.get("method") and "id" in m:
+        result = {"version": impl.VERSION}
+    else:
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+'''
+
+
+def test_a_restart_on_new_code_runs_the_new_code(tmp_path):
+    """Same size, same mtime second: Python would keep the old `.pyc`. The
+    relay sees new contents and restarts; the new child must run them."""
+    pkg = tmp_path / "stalepkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "server.py").write_text(STALE_SERVER)
+    impl = pkg / "impl.py"
+    impl.write_text('VERSION = "aaa"\n')
+    driver = tmp_path / "driver.py"
+    driver.write_text(STALE_DRIVER)
+    env = dict(os.environ, PKG=str(pkg),
+               PYTHONPATH=os.pathsep.join([str(ROOT), str(tmp_path)]))
+    # As an ordinary install runs: bytecode written beside the source.
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    proc = subprocess.Popen([sys.executable, str(driver)], env=env, cwd=ROOT,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    c = Client(proc)
+    try:
+        c.handshake()
+        assert c.call(1, "whoami")["result"]["version"] == "aaa"
+        assert list((pkg / "__pycache__").glob("impl.*.pyc")), "no bytecode to go stale"
+        st = impl.stat()
+        impl.write_text('VERSION = "bbb"\n')                      # same size...
+        os.utime(impl, ns=(st.st_atime_ns, st.st_mtime_ns))       # ...same mtime
+        assert c.call(2, "whoami")["result"]["version"] == "bbb"
+        assert c.hang_up() == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
 
 
 def test_an_install_still_being_written_is_not_started(fake):

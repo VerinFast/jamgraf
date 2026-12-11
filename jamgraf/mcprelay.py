@@ -51,9 +51,11 @@ Five things are load-bearing:
 """
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -103,6 +105,32 @@ def child_env() -> dict[str, str]:
     if getattr(sys, "frozen", False):
         env["JAMGRAF_MCP"] = "1"   # the bundle's binary is also the window
     return env
+
+
+def source_root() -> Path | None:
+    """The package whose bytecode a restart must not trust, or None (frozen)."""
+    if getattr(sys, "frozen", False):
+        return None
+    return Path(__file__).resolve().parent
+
+
+def _drop_bytecode(root: Path) -> None:
+    """Delete the package's cached ``.pyc`` files before a restart on new code.
+
+    Python trusts a ``.pyc`` whose recorded source size and mtime (whole
+    seconds) still match. An edit that keeps the size, saved in the same second
+    — or a file put back with its old timestamp — leaves the old bytecode
+    looking valid: the relay sees new contents (it hashes them), restarts, and
+    the new child runs the old code anyway. Only this package is fingerprinted,
+    so it is the only code a restart can promise is new; recompiling it is a
+    fraction of a second. A file that won't go (a read-only install) is left —
+    those are written by an installer, with fresh timestamps.
+    """
+    for pyc in root.rglob("__pycache__/*.pyc"):
+        try:
+            pyc.unlink()
+        except OSError:
+            pass
 
 
 def _walk(root: Path, entry) -> str | None:
@@ -233,12 +261,13 @@ class Relay:
                  fingerprint=code_fingerprint, snapshot=install_snapshot,
                  stdin=None, stdout=None, settle: float = 2.0,
                  init_timeout: float = 120.0, stop_timeout: float = 10.0,
-                 log=None):
+                 source_root: Path | None = None, log=None):
         self._argv, self._env = argv, env
         self._fingerprint, self._snapshot = fingerprint, snapshot
         self._in = stdin if stdin is not None else sys.stdin.buffer
         self._out = stdout if stdout is not None else sys.stdout.buffer
         self._settle = settle
+        self._source_root = source_root
         self._init_timeout, self._stop_timeout = init_timeout, stop_timeout
         self._log = log or (lambda s: sys.stderr.write(f"jamgraf mcp relay: {s}\n"))
 
@@ -255,24 +284,45 @@ class Relay:
         self._acked: dict[str, dict] = {}        # ...and what the server agreed to send
         self._relistened: set[str] = set()       # acks the client already has
         self._init_result: dict | None = None    # what the client was told at the start
+        # A request the client cancelled may still be running: the server
+        # never answers it, so nothing will say when it stops.
+        self._cancelled_running = False
 
         # Only the client thread touches these.
         self._child_fp: str | None = None
         self._init_msg: dict | None = None
         self._initialized = False
         self._seq = 0
+        # The client's lines, read on a thread of their own so that waiting on a
+        # new child's handshake never stops us hearing the client answer it.
+        self._inbox: queue.Queue = queue.Queue()
+        self._deferred: collections.deque = collections.deque()
 
     # -- the client's side ---------------------------------------------------
 
     def run(self) -> int:
+        threading.Thread(target=self._read_client, daemon=True,
+                         name="jamgraf-mcp-client").start()
         self._spawn()
         try:
-            for line in iter(self._in.readline, b""):
+            while (line := self._next_line()) is not None:
                 self._from_client(line)
         except KeyboardInterrupt:
             pass
         self._stop_child()
         return 0
+
+    def _read_client(self) -> None:
+        try:
+            for line in iter(self._in.readline, b""):
+                self._inbox.put(line)
+        finally:
+            self._inbox.put(None)           # end of input
+
+    def _next_line(self) -> bytes | None:
+        if self._deferred:
+            return self._deferred.popleft()
+        return self._inbox.get()
 
     def _from_client(self, line: bytes) -> None:
         msg = _parse(line)
@@ -289,6 +339,8 @@ class Relay:
             # counting as in flight here — or it would hold off every upgrade.
             k = _key((msg.get("params") or {}).get("requestId"))
             with self._lock:
+                if k in self._pending_client:
+                    self._cancelled_running = True
                 self._pending_client.discard(k)
                 self._listens.pop(k, None)
                 self._acked.pop(k, None)
@@ -374,9 +426,10 @@ class Relay:
         with self._lock:
             if not self._live or not self._idle_locked():
                 return                  # busy again; the next quiet request looks
+            patient = self._cancelled_running
             proc = self._retire_locked()
         self._log(f"installed code changed; restarting the server ({reason})")
-        self._finish_stop(proc)
+        self._finish_stop(proc, patient)
 
     def _upgraded(self) -> str | None:
         """Checked before every request: a check skipped "because we looked a
@@ -411,6 +464,9 @@ class Relay:
         Returns None on success, else what went wrong in a few words.
         """
         fp = self._fingerprint()
+        if (self._source_root is not None and self._child_fp is not None
+                and fp != self._child_fp):
+            _drop_bytecode(self._source_root)
         try:
             proc = subprocess.Popen(
                 self._argv, env=self._env, stdin=subprocess.PIPE,
@@ -425,6 +481,7 @@ class Relay:
             self._child, self._live = proc, True
             self._pending_client.clear()
             self._pending_child.clear()
+            self._cancelled_running = False
         self._child_fp = fp
         # Claude's MCP log is where anyone debugging this will look, and the
         # build's smoke test reads this line to prove the relay is in front.
@@ -472,7 +529,7 @@ class Relay:
         with self._lock:
             self._replay = slot
         sent = self._write(proc, _line({**self._init_msg, "id": slot.rid}))
-        answered = sent and slot.done.wait(self._init_timeout)
+        answered = sent and self._await_replay(slot)
         with self._lock:
             self._replay = None
             first = self._init_result
@@ -494,6 +551,33 @@ class Relay:
                       "client was given at the start of this session; the "
                       "client sees the new ones once it reconnects")
         return None
+
+    def _await_replay(self, slot: "_Replay") -> bool:
+        """Wait for the new child's handshake, still serving the client.
+
+        A server may ping the client before it answers `initialize`, and wait
+        for the reply. That reply arrives on the client's input, so it is
+        routed to the child here; anything else the client sends meanwhile is
+        held, in order, until the handshake is done.
+        """
+        deadline = time.monotonic() + self._init_timeout
+        while not slot.done.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            try:
+                line = self._inbox.get(timeout=min(0.05, left))
+            except queue.Empty:
+                continue
+            if line is None:                    # the client has gone
+                self._deferred.append(None)
+                return slot.done.is_set()
+            msg = _parse(line)
+            if msg is not None and msg.get("method") is None and "id" in msg:
+                self._answer_child(msg)
+            else:
+                self._deferred.append(line)
+        return True
 
     def _pump(self, proc: subprocess.Popen, gen: int) -> None:
         for line in iter(proc.stdout.readline, b""):
@@ -579,20 +663,41 @@ class Relay:
         self._gen += 1                  # its end of output is now expected
         self._pending_client.clear()
         self._pending_child.clear()
+        self._cancelled_running = False
         return proc
 
     def _stop_child(self) -> None:
         with self._lock:
+            patient = (self._cancelled_running or bool(self._pending_client)
+                       or bool(self._pending_child))
             proc = self._retire_locked()
-        self._finish_stop(proc)
+        self._finish_stop(proc, patient)
 
-    def _finish_stop(self, proc: subprocess.Popen | None) -> None:
+    def _finish_stop(self, proc: subprocess.Popen | None,
+                     patient: bool = False) -> None:
+        """End a child. `patient`: it may still be doing work, so never kill it.
+
+        End of input is how a stdio server is told to stop, and Jamgraf's
+        finishes a running tool before it exits (FastMCP runs sync tools on
+        anyio worker threads, which are waited for). Killing it after a timeout
+        could cut an import or a pull off halfway — and a cancelled call is
+        exactly that case, since the server never answers one and so nothing
+        says when its work has stopped. Such a child is left to exit on its
+        own; one with nothing in flight gets the timeout, so a wedged process
+        does not linger.
+        """
         if proc is None:
             return
         try:
             proc.stdin.close()      # end of input is how a stdio server is told
         except OSError:
             pass
+        if patient:
+            self._log(f"letting the old server (pid {proc.pid}) finish work in "
+                      "progress before it exits")
+            threading.Thread(target=proc.wait, daemon=True,
+                             name=f"jamgraf-mcp-retired-{proc.pid}").start()
+            return
         try:
             proc.wait(self._stop_timeout)
         except subprocess.TimeoutExpired:
@@ -628,4 +733,4 @@ class Relay:
 
 
 def main() -> int:
-    return Relay(child_argv(), child_env()).run()
+    return Relay(child_argv(), child_env(), source_root=source_root()).run()

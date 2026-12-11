@@ -146,6 +146,27 @@ data directory of its own.
   imported after that is a module that is no longer there.
   `tests/test_mcp_relay.py` runs a whole session, with an upgrade, a crash and a
   server that won't start, and asserts nothing new was imported.
+- **A server that may still be working is never killed.** A call the client
+  cancelled is never answered (the MCP SDK drops its result), so nothing says
+  when its work has stopped, and a sync tool such as an import or a pull keeps
+  running after the cancel. When such a server is replaced, or the client hangs
+  up mid-call, the relay closes its input and leaves it to exit on its own: a
+  Jamgraf server finishes a running tool before it exits (FastMCP runs sync
+  tools on anyio worker threads, which are not daemons). Only a server with
+  nothing in flight is killed after the stop timeout, so a wedged one does not
+  linger.
+- **A restart on new code runs the new code.** Python trusts a `.pyc` whose
+  recorded source size and whole-second mtime still match, so an edit that
+  keeps the size, saved within the same second, kept the old bytecode while the
+  relay — which hashes contents — restarted onto it. Before restarting a
+  source-mode child because the code changed, the relay deletes the package's
+  cached `.pyc` files (`_drop_bytecode`). A bundle has none to go stale.
+- **Waiting for a new server still serves the client.** The client's input is
+  read on its own thread. While the replayed `initialize` is pending, the
+  client's answers to the new server (a startup ping, say) are passed through,
+  and anything else it sends is held, in order, until the handshake is done.
+  Waiting on the same thread that reads the client would leave that answer
+  unread until the handshake timed out and the restart failed.
 - **`JAMGRAF_MCP_CHILD=1` is permanent.** It is how a relay tells the child to
   serve directly, and a relay from this release will start children from every
   later one. Renamed, every relay already running would start a second relay
