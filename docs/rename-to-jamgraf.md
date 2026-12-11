@@ -35,7 +35,7 @@ never a tidy-up.
 |---|---|---|
 | `WAIKIKI_*` env vars | Claude Desktop configs (`WAIKIKI_MCP`, `WAIKIKI_DATA`, `WAIKIKI_WEB_URL`), doorman (`WAIKIKI_HEADLESS`) | `config.env()`. The new name wins, and an empty new value is *not* overruled by an old one |
 | `~/Library/Application Support/Waikiki` | `WAIKIKI_DATA` in every Claude Desktop config | A symlink to `…/Jamgraf`, left by the first-launch move |
-| Keychain service `Waikiki` | the Kahala sign-in of every pre-rename install | `secretstore.get_secret`, which moves it on first read |
+| Keychain service `Waikiki` | the Jamgraf Pro sign-in of every pre-rename install | `secretstore.get_secret`, which moves it on first read |
 | `Waikiki.app` | `/Applications`, the Dock, Claude Desktop configs, doorman | A symlink to `Jamgraf.app`, left by `updater.finish_bundle_rename` |
 | `Contents/MacOS/Waikiki` | the `command` of every pre-rename MCP config | A symlink to `Jamgraf` inside the bundle, made by `build_macos.sh` |
 | `waikiki://` links | every "Copy link" and MCP `get_page` before v1.1.0 | `deeplink.ACCEPTED_SCHEMES`. Both schemes are registered in the spec and go through the same allow-list |
@@ -90,7 +90,7 @@ The move is serialised with `flock`, because the desktop app and an MCP server c
 in the same instant. Open files survive it, since a rename moves the inode, not the
 file.
 
-**The Kahala sign-in** moves lazily, the first time it is read. It is written under
+**The Jamgraf Pro sign-in** moves lazily, the first time it is read. It is written under
 `Jamgraf`, *read back*, and only then deleted from `Waikiki`. A failed move costs a
 retry, never the sign-in. Sign-out deletes under both, or the old item would come back
 on the next read.

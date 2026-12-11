@@ -1,6 +1,6 @@
-"""Signing in to Kahala — OpenID Connect, authorization code + PKCE.
+"""Signing in to Jamgraf Pro — OpenID Connect, authorization code + PKCE.
 
-Kahala authenticates against Keycloak natively (good-place decision D5), so
+Jamgraf Pro authenticates against Keycloak natively (good-place decision D5), so
 Jamgraf is an OIDC **public client**: ``good-place-waikiki``, standard flow with
 PKCE S256 and no client secret. A desktop binary cannot keep a secret -- anyone
 holding the .app holds it -- which is why the client is public and PKCE, not the
@@ -26,7 +26,7 @@ Refusals that are on purpose
   refuse rather than keeping the refresh token in ``app_config.json``. A
   credential in a plaintext file is the thing we are avoiding; doing it quietly
   as a fallback would be worse than not shipping the feature.
-* **https only**, except loopback for developing against a local Kahala. The
+* **https only**, except loopback for developing against a local Jamgraf Pro. The
   token is a bearer credential: over http, anything on the path can lift it.
 * **Redirects are never followed.** ``httpx`` follows them by default, and a
   followed redirect re-sends the ``Authorization`` header to whatever host the
@@ -114,7 +114,7 @@ def redirect_uri() -> str:
 
 
 def secure_url(url: str) -> bool:
-    """https, or http on loopback (developing against a local Kahala)."""
+    """https, or http on loopback (developing against a local Jamgraf Pro)."""
     try:
         parts = urlparse(url)
     except Exception:
@@ -288,7 +288,7 @@ def access_token() -> str | None:
         sign_out()
         return None
     except Exception:
-        # Everything else -- a 5xx, a timeout, Kahala unreachable, a discovery
+        # Everything else -- a 5xx, a timeout, Jamgraf Pro unreachable, a discovery
         # document we could not fetch -- says nothing about the credential. Keep
         # it: signing someone out because their train went into a tunnel loses a
         # sign-in they still have.
@@ -358,8 +358,8 @@ def _stored_refresh() -> str | None:
 def _account() -> str:
     """Keychain account for the current realm.
 
-    Keyed by issuer, not by Kahala base URL: the realm is what mints the token,
-    so two wikis on the same Kahala share one sign-in, and signing out of one
+    Keyed by issuer, not by Jamgraf Pro base URL: the realm is what mints the token,
+    so two wikis on the same Jamgraf Pro share one sign-in, and signing out of one
     signs out of the identity rather than of a single link.
     """
     return f"kahala:{issuer()}"

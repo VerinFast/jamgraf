@@ -17,8 +17,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from jamgraf import kahala, store, wikis
-from tests.test_kahala_sync import (  # noqa: F401  (pytest fixtures)
+from jamgraf import jamgrafpro, store, wikis
+from tests.test_jamgraf_pro_sync import (  # noqa: F401  (pytest fixtures)
     _no_network_by_default, _no_real_keychain, _signed_in, http)
 
 _LB_PAGE = "<html><body><h1>502 Server Error</h1></body></html>"
@@ -56,7 +56,7 @@ def test_a_gateway_error_on_an_incremental_push_is_unconfirmed(
         wiki, http, monkeypatch, status):
     _linked(monkeypatch)
     http(_v3_peer_then(status))
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     _assert_unconfirmed(out)
     assert str(status) in out["error"]
 
@@ -70,7 +70,7 @@ def test_a_gateway_error_on_a_whole_wiki_push_is_unconfirmed(wiki, http,
             return httpx.Response(404, json={"detail": "Not Found"})  # old peer
         return httpx.Response(502, text=_LB_PAGE)
     seen = http(handler)
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert any(r.url.path.endswith("/snapshot") for r in seen), \
         "the whole-wiki path was never exercised"
     _assert_unconfirmed(out)
@@ -85,7 +85,7 @@ def test_no_answer_in_time_on_a_push_is_unconfirmed(wiki, http, monkeypatch):
             return httpx.Response(200, content=wi.WikiStateVector().serialize())
         raise httpx.ReadTimeout("timed out", request=request)
     http(handler)
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     _assert_unconfirmed(out)
     assert "Couldn't reach" not in out["error"], \
         "the host answered the connect; it was the reply that never came"
@@ -96,7 +96,7 @@ def test_a_gateway_error_before_anything_is_sent_says_nothing_changed(
     """The probe carries no content, so here "nothing changed" is the truth."""
     _linked(monkeypatch)
     seen = http(lambda r: httpx.Response(502, text=_LB_PAGE))
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert not out["ok"]
     assert "may still have landed" not in out["error"]
     assert "Nothing changed here" in out["error"]
@@ -109,7 +109,7 @@ def test_a_gateway_error_before_anything_is_sent_says_nothing_changed(
 def test_a_gateway_error_on_a_pull_says_nothing_changed(wiki, http, monkeypatch):
     _linked(monkeypatch)
     http(lambda r: httpx.Response(504, text=_LB_PAGE))
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
     assert not out["ok"]
     assert "504" in out["error"] and "Nothing changed here" in out["error"]
     assert "may still have landed" not in out["error"]
@@ -118,7 +118,7 @@ def test_a_gateway_error_on_a_pull_says_nothing_changed(wiki, http, monkeypatch)
 def test_a_real_server_error_keeps_the_servers_words(wiki, http, monkeypatch):
     _linked(monkeypatch)
     http(_v3_peer_then(500))
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert not out["ok"]
     assert "may still have landed" not in out["error"]
     assert "500" in out["error"]
@@ -126,4 +126,4 @@ def test_a_real_server_error_keeps_the_servers_words(wiki, http, monkeypatch):
 
 def test_the_client_waits_longer_than_the_servers_load_balancer():
     """Give up first and a push that is still landing reads as unreachable."""
-    assert kahala._TIMEOUT.read > 600
+    assert jamgrafpro._TIMEOUT.read > 600
