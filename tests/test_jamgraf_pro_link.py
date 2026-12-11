@@ -107,7 +107,7 @@ def test_a_local_wiki_gone_mid_create_is_not_reported_linked(wiki, http,
                                                              monkeypatch):
     _signed_in(monkeypatch)
     http(_put_handler(201, {"wiki": "main", "created": True}, []))
-    monkeypatch.setattr(wikis, "set_link", lambda *a: False)
+    monkeypatch.setattr(wikis, "set_link", lambda *a, **kw: False)
     out = jamgrafpro.link("main", BASE, "main", create=True)
     assert not out["ok"], "a link that was never stored was reported as made"
     assert "still there" in out["error"], "the created remote wiki went unmentioned"
@@ -317,7 +317,8 @@ def test_the_picker_runs_only_when_signed_in(wiki, monkeypatch):
     the call that starts it on load, and the box it starts from."""
     signed_in = _pane(monkeypatch, signed_in=True)
     assert "/kahala/remote-wikis" in signed_in
-    assert "load(box.getAttribute('data-base'));" in signed_in, \
+    assert "var base = box.getAttribute('data-base');" in signed_in
+    assert re.search(r"^\s*load\(base\);\s*$", signed_in, re.M), \
         "the picker is defined but never started"
     assert 'id="kahala-remote" data-base="' in signed_in
     assert "/kahala/remote-wikis" not in _pane(monkeypatch, signed_in=False)

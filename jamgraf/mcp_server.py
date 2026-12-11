@@ -1363,7 +1363,10 @@ def kahala_status() -> dict:
     Jamgraf's "Sync with Jamgraf Pro" pane. `linked` is local configuration
     only: `last_pull` / `last_push` say when a transfer last succeeded, and an
     empty `last_pull` with `tracked` true means nothing has ever been pulled --
-    so an empty wiki here says nothing about whether the remote is empty."""
+    so an empty wiki here says nothing about whether the remote is empty.
+    `workspace` is the Jamgraf Pro workspace the link lands in; empty means the
+    link predates that record, and push/pull refuse it while the account is in
+    more than one workspace rather than guess which."""
     active = _require_wiki()
     return jamgrafpro.status(active)
 

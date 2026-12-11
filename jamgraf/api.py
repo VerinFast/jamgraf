@@ -931,8 +931,10 @@ def kahala_signout(wiki: str = Form("")):
 
 @app.post("/kahala/link")
 def kahala_link(wiki: str = Form(...), base_url: str = Form(...),
-                remote: str = Form(...), create: str = Form("")):
-    done = jamgrafpro.link(wiki, base_url, remote, create=bool(create))
+                remote: str = Form(...), create: str = Form(""),
+                workspace: str = Form("")):
+    done = jamgrafpro.link(wiki, base_url, remote, create=bool(create),
+                       workspace=workspace)
     ok = ""
     if done["ok"]:
         # Linking moves nothing (#101, #117), so say what does, right where the
@@ -950,12 +952,14 @@ def kahala_create(wiki: str = Form(...)):
 
 
 @app.post("/kahala/remote-wikis")
-def kahala_remote_wikis(base_url: str = Form(...), confirm: str = Form("")):
+def kahala_remote_wikis(base_url: str = Form(...), confirm: str = Form(""),
+                        workspace: str = Form("")):
     """The picker's list (#117). POST, not GET, on purpose: the address is the
     caller's and the request carries our bearer token, and only POSTs under
     /kahala get the middleware's same-origin check -- a GET would let any web
     page point the token at a host of its choosing."""
-    return JSONResponse(jamgrafpro.remote_wikis(base_url, confirmed=bool(confirm)))
+    return JSONResponse(jamgrafpro.remote_wikis(base_url, confirmed=bool(confirm),
+                                            workspace=workspace))
 
 
 @app.post("/kahala/unlink")
@@ -980,8 +984,8 @@ def kahala_pull(wiki: str = Form(...), full: str = Form("")):
 
 @app.post("/kahala/clone")
 def kahala_clone(base_url: str = Form(...), remote: str = Form(...),
-                 name: str = Form("")):
-    done = jamgrafpro.clone(base_url, remote, name)
+                 name: str = Form(""), workspace: str = Form("")):
+    done = jamgrafpro.clone(base_url, remote, name, workspace=workspace)
     if not done["ok"]:
         return _kahala_back("", error=done["error"])
     resp = _kahala_back(done["wiki"], ok=_kahala_done(done, "Cloned"))

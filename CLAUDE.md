@@ -86,6 +86,14 @@ two in parity (same substance, different voice) whenever you change either.
 - `jamgraf/jamgrafproauth.py` — the **OIDC public client** (`good-place-waikiki`,
   auth code + PKCE S256, no secret) that signs in to Jamgraf Pro. The callback lands
   on our own loopback port, never a custom scheme.
+- `jamgraf/jamgrafproworkspace.py` — **which workspace a link lands in** (issue
+  #107). A link records its workspace and every request sends
+  `X-Jamgraf-Workspace`; a transfer confirms the server will honour it (the
+  slug is in the token's `groups`, and with several workspaces `/api/wikis`
+  echoes it) and otherwise sends nothing, because the server's fallback is the
+  account's *first* workspace — a push that succeeds into the wrong wiki. The
+  token's claims are read to choose, never trusted to authorize. See
+  `docs/jamgraf-pro-sync.md`.
 - `jamgraf/secretstore.py` — the OS credential store, and the **refusal to fall
   back** to a file when there isn't one. The only place a credential is written;
   picks a backend by platform and keeps everything that must be true of a stored
@@ -464,10 +472,17 @@ two in parity (same substance, different voice) whenever you change either.
     merged", not "refused" — `store.import_wiki_bundle` reports when writing
     begins, because "refused" is a promise that nothing changed (the partial
     state itself is the accepted limit: `docs/data-safety.md` question 4).
+    **A transfer goes to the link's workspace or nowhere** (issue #107): the
+    server falls back to the account's first workspace when it won't honour
+    `X-Jamgraf-Workspace`, so a mismatch shows up as a push that *worked*, into
+    another workspace's wiki. `jamgrafpro._confirm_workspace` checks before the first
+    byte (`jamgrafproworkspace`), and a link that names none is refused while the
+    account is in more than one — never resolved by guessing.
     `tests/test_jamgraf_pro_sync.py`, `tests/test_jamgraf_pro_link.py`,
-    `tests/test_sync_history.py` and `tests/test_secretstore.py` guard all of it;
+    `tests/test_sync_history.py`, `tests/test_jamgraf_pro_workspace.py` and
+    `tests/test_secretstore.py` guard all of it;
     the redirect, credential-location, CSRF, older-peer, path-segment,
-    control-character, rotation and partly-merged cases are each written to fail
+    control-character, rotation, workspace and partly-merged cases are each written to fail
     if the guard is removed, and must not be relaxed to make something pass.
 
 12. **Every export has an import, and no exception to that is allowed to be

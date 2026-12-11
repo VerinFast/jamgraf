@@ -427,7 +427,11 @@ def get_link(slug: str) -> dict | None:
     return None
 
 
-def set_link(slug: str, base_url: str, remote: str) -> bool:
+_UNSET = object()
+
+
+def set_link(slug: str, base_url: str, remote: str, workspace: str = "",
+             expect=_UNSET) -> bool:
     """Link ``slug`` to the wiki ``remote`` on the Jamgraf Pro at ``base_url``.
 
     Stamps ``linked_at``, and keeps the sync history only when the link still
@@ -439,6 +443,16 @@ def set_link(slug: str, base_url: str, remote: str) -> bool:
     ``linked_at``: stamping one now would mark it tracked, and a tracked link
     with no ``last_pull`` reads "never pulled" about a wiki that may have been
     pulled for months.
+
+    ``workspace`` is part of what the link names (#107): the same wiki name in
+    another workspace is another wiki. A link made before workspaces were
+    recorded pointed at whichever one the server defaulted to, which nobody can
+    now say -- so choosing one for it keeps the link untracked and drops its
+    history ("no record") rather than claiming either "never" or "synced".
+
+    ``expect`` is the link (as `get_link` returned it, or None) the caller read
+    before a slow step; if it has changed since, nothing is written and False
+    comes back -- so an older request finishing last can't undo a newer one.
     """
     base_url = base_url.rstrip("/")
     with _registry():
@@ -446,12 +460,20 @@ def set_link(slug: str, base_url: str, remote: str) -> bool:
         for w in reg["wikis"]:
             if w["slug"] == slug:
                 old = w.get("kahala") if isinstance(w.get("kahala"), dict) else {}
-                same = (old.get("base_url") == base_url
-                        and old.get("remote") == remote)
+                if expect is not _UNSET and (dict(old) if old.get("base_url")
+                                             else None) != expect:
+                    return False
+                was = old.get("workspace", "")
+                same_wiki = (old.get("base_url") == base_url
+                             and old.get("remote") == remote)
+                same = same_wiki and was == workspace
+                unknown = same_wiki and not was and bool(workspace)
                 link = {"base_url": base_url, "remote": remote}
-                if not same:
+                if workspace:
+                    link["workspace"] = workspace
+                if not same and not unknown:
                     link["linked_at"] = _now()
-                elif old.get("linked_at"):
+                elif same and old.get("linked_at"):
                     link["linked_at"] = old["linked_at"]
                 if same:
                     for key in _SYNC_KEYS:
@@ -474,7 +496,7 @@ _SYNC_KEYS = ("last_pull", "last_push", "pull_started", "push_started")
 
 
 def record_sync(slug: str, action: str, base_url: str | None = None,
-                remote: str | None = None) -> bool:
+                remote: str | None = None, workspace: str = "") -> bool:
     """Note that a ``pull`` or ``push`` of ``slug`` just succeeded.
 
     A no-op for a wiki that isn't linked (or no longer is): the stamp belongs to
@@ -486,11 +508,12 @@ def record_sync(slug: str, action: str, base_url: str | None = None,
     key = {"pull": "last_pull", "push": "last_push"}.get(action)
     if key is None:
         raise ValueError(f"not a sync action: {action!r}")
-    return _stamp_link(slug, base_url, remote, set_key=key,
+    return _stamp_link(slug, base_url, remote, workspace, set_key=key,
                        drop_key=f"{action}_started")
 
 
-def begin_sync(slug: str, action: str, base_url: str, remote: str) -> bool:
+def begin_sync(slug: str, action: str, base_url: str, remote: str,
+               workspace: str = "") -> bool:
     """Note that a ``pull`` or ``push`` is starting, before any data moves.
 
     If the process stops after the transfer but before `record_sync`, this is
@@ -499,18 +522,22 @@ def begin_sync(slug: str, action: str, base_url: str, remote: str) -> bool:
     """
     if action not in ("pull", "push"):
         raise ValueError(f"not a sync action: {action!r}")
-    return _stamp_link(slug, base_url, remote, set_key=f"{action}_started")
+    return _stamp_link(slug, base_url, remote, workspace,
+                       set_key=f"{action}_started")
 
 
-def end_sync(slug: str, action: str, base_url: str, remote: str) -> bool:
+def end_sync(slug: str, action: str, base_url: str, remote: str,
+             workspace: str = "") -> bool:
     """Clear `begin_sync`'s mark for a transfer that reported back failing."""
     if action not in ("pull", "push"):
         raise ValueError(f"not a sync action: {action!r}")
-    return _stamp_link(slug, base_url, remote, drop_key=f"{action}_started")
+    return _stamp_link(slug, base_url, remote, workspace,
+                       drop_key=f"{action}_started")
 
 
 def _stamp_link(slug: str, base_url: str | None, remote: str | None,
-                set_key: str = "", drop_key: str = "") -> bool:
+                workspace: str = "", set_key: str = "",
+                drop_key: str = "") -> bool:
     with _registry():
         reg = _load()
         for w in reg["wikis"]:
@@ -518,7 +545,8 @@ def _stamp_link(slug: str, base_url: str | None, remote: str | None,
             if w["slug"] == slug and isinstance(lk, dict):
                 if base_url is not None and (
                         lk.get("base_url") != base_url.rstrip("/")
-                        or lk.get("remote") != remote):
+                        or lk.get("remote") != remote
+                        or lk.get("workspace", "") != workspace):
                     return False
                 if set_key:
                     lk[set_key] = _now()

@@ -294,9 +294,56 @@ are load-bearing:
   newest lookup may draw, so a slow answer from an address typed earlier can't
   replace the list for the one typed since.
 
-Choosing *which* workspace (for an account in several) is not done here: the
-server picks with `X-Kahala-Workspace`, honoured only when the caller's own
-`groups` claim carries it, and wiring that into a link is issue #107.
+## Which workspace a link lands in
+
+A Jamgraf Pro account can be in more than one **workspace** (a good-place
+tenant), and the same wiki name can exist in each (issue #107). The server picks
+a request's workspace from `X-Jamgraf-Workspace` — honoured only when the
+caller's own `groups` claim carries that slug — and otherwise falls back,
+silently, to the account's **first** workspace. So the failure here is not an
+error anywhere: it is a push that succeeds, into another workspace's wiki of the
+same name. `jamgraf/jamgrafproworkspace.py` holds the rules; `kahala` sends.
+
+* **A link records its workspace**, and every request made for it — the picker,
+  create, the state-vector probe, push, pull, clone — sends
+  `X-Jamgraf-Workspace` (never the retired `X-Kahala-` spelling, rule 13). An
+  account in one workspace has it recorded without being asked, so a later
+  invitation into a second one can't move the link; an account in several must
+  choose, and linking without a choice is refused rather than guessed.
+* **A transfer confirms before it sends.** The slug must still be in the
+  account's groups (someone removed from a workspace is told so, and nothing is
+  sent). With more than one workspace, `GET /api/wikis` — which echoes the
+  tenant the server resolved — must name it, and a server that answers for
+  another (one too old to read the header) or can't say (404) gets nothing.
+  With exactly one workspace the server can only resolve to it, so the check
+  costs no request.
+* **A link from before this record** pointed at whichever workspace the server
+  defaulted to, which nobody can now say. For a one-workspace account nothing
+  changes. For a multi-workspace account push and pull refuse it, and the pane
+  offers *Use this workspace*; recording one keeps the link **untracked** and
+  drops its sync history ("no record"), because "never pulled" and the old pull
+  time would both be guesses (issue #101's rule). Another workspace is another
+  wiki, so changing it on a tracked link starts a fresh history too, and a
+  transfer is never stamped on a link moved to another workspace mid-flight.
+* **The token is read, not trusted.** The workspace list comes from the access
+  token's `groups` claim, decoded without checking the signature: it decides
+  only what to *ask* for and what the picker offers. The server verifies the
+  token and enforces membership on every request, so nothing here widens access.
+  A token that isn't a readable JWT has nothing to compare locally, so a link
+  that names a workspace is confirmed with the server every time, and one that
+  names none is left to the server as before. Re-saving a link without a
+  choice keeps the workspace it already had, and a link saved after a slower
+  one started (a create still in flight) is never overwritten by it. A
+  workspace typed or posted is held to a plain slug shape before it can become a
+  header value.
+
+The picker shows a workspace chooser once the account turns out to be in more
+than one. It starts **blank** — the server's default is not a choice, and
+preselecting it would be the silent fallback again — and lists nothing until a
+workspace is picked; then it lists that workspace's wikis and carries the
+choice into *Link* and *Clone*. A link recording no workspace is shown as
+"already here" only for an account with a single workspace. `tests/test_jamgraf_pro_workspace.py` pins each rule; every guard there
+fails its test when removed.
 
 ## Refusals
 

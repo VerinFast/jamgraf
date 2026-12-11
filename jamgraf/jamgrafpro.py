@@ -48,7 +48,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
-from . import appconfig, db, jamgrafproauth, secretstore, store, wikis
+from . import appconfig, db, jamgrafproauth, jamgrafproworkspace, secretstore, store, wikis
 from .vendor import wiki_interchange as wi
 
 # A real wiki is ~215 pages / ~57MB, so reads and writes get room while the
@@ -148,13 +148,18 @@ def _bad_remote(remote: str) -> str:
     return ""
 
 
-def link(slug: str, base_url: str, remote: str, create: bool = False) -> dict:
+def link(slug: str, base_url: str, remote: str, create: bool = False,
+         workspace: str = "") -> dict:
     """Record that local wiki ``slug`` corresponds to ``remote`` on ``base_url``.
 
     Local only, unless ``create``: then the wiki is made on Jamgraf Pro first
     (or found already there) and the link is recorded only once that worked --
     a link to a wiki that doesn't exist is the state that used to surface hours
     later as a push 404 (#114).
+
+    The link records its **workspace** (#107). An account in more than one has
+    to choose; one in a single workspace gets it recorded without asking, so a
+    later invitation into a second one can't move this link.
     """
     base_url = canonical_base(base_url)
     remote = (remote or "").strip()
@@ -169,20 +174,36 @@ def link(slug: str, base_url: str, remote: str, create: bool = False) -> dict:
     wrong = _bad_remote(remote)
     if wrong:
         return _err(wrong)
+    before = wikis.get_link(slug)       # a slower link must not undo a newer one
+    workspace, wrong = jamgrafproworkspace.choose(
+        workspace, jamgrafproworkspace.from_token(jamgrafproauth.access_token()))
+    if wrong:
+        return _err(wrong)
+    old = _canonical(before) or {}
+    if (not workspace and old.get("workspace") and old["base_url"] == base_url
+            and old.get("remote") == remote):
+        # Re-saving the same link with no choice made (the token's groups
+        # unreadable, say) keeps the workspace it already knew rather than
+        # quietly handing the choice back to the server's default.
+        workspace = old["workspace"]
     made: dict = {}
     if create:
-        made = _ensure_remote(base_url, remote, wikis.name_of(slug))
+        made = _ensure_remote(base_url, remote, wikis.name_of(slug), workspace)
         if not made["ok"]:
             return made
         remote = made["remote"]
-    if not wikis.set_link(slug, base_url, remote):
-        # The local wiki went away while the server was answering. Say what is
-        # true: the wiki may now exist there, and nothing here points at it.
-        return _err("The local wiki was removed while this was running, so "
-                    "nothing was linked." + (f" “{remote}” was created on "
-                    "Jamgraf Pro and is still there." if made.get("created")
-                    else ""))
+    if not wikis.set_link(slug, base_url, remote, workspace, expect=before):
+        # The local wiki went away, or another link was saved for it, while the
+        # server was answering. Say what is true: the wiki may now exist there,
+        # and this request's link was not recorded over the newer state.
+        why = ("The local wiki was removed while this was running"
+               if not wikis.exists(slug) else
+               "This wiki's link was changed while this was running")
+        return _err(f"{why}, so nothing was linked." + (
+            f" “{remote}” was created on Jamgraf Pro and is still there."
+            if made.get("created") else ""))
     return {"ok": True, "error": "", "base_url": base_url, "remote": remote,
+            "workspace": workspace,
             "created": made.get("created", False), "note": made.get("note", "")}
 
 
@@ -224,6 +245,9 @@ def status(slug: str) -> dict:
         "linked": bool(lk),
         "base_url": lk.get("base_url", ""),
         "remote": lk.get("remote", ""),
+        # Which workspace the link lands in (#107); "" for a link made before
+        # Jamgraf recorded one, which the pane says rather than guessing.
+        "workspace": lk.get("workspace", ""),
         # "linked" is local configuration and says nothing about the remote;
         # these say whether content ever actually moved (issue #101). Empty
         # means "no record", and `tracked` tells the two empties apart: a link
@@ -274,7 +298,8 @@ def create_remote(slug: str) -> dict:
     lk = _canonical(wikis.get_link(slug))
     if not lk:
         return _err("This wiki isn't linked to a Jamgraf Pro wiki yet.")
-    return _ensure_remote(lk["base_url"], lk["remote"], wikis.name_of(slug))
+    return _ensure_remote(lk["base_url"], lk["remote"], wikis.name_of(slug),
+                          lk.get("workspace", ""))
 
 
 def _sendable(base_url: str) -> bool:
@@ -306,7 +331,8 @@ def known_base(base_url: str) -> bool:
     return False
 
 
-def remote_wikis(base_url: str, confirmed: bool = False) -> dict:
+def remote_wikis(base_url: str, confirmed: bool = False,
+                 workspace: str = "") -> dict:
     """The wikis this account can see on ``base_url``, for a picker (#117).
 
     ``GET /api/wikis`` answers for the caller's **workspace** (tenant) and names
@@ -325,6 +351,10 @@ def remote_wikis(base_url: str, confirmed: bool = False) -> dict:
     ``confirmed`` -- which the pane sends only from a button naming that host.
     Otherwise a mistyped or pasted address would receive the token on a
     ``change`` event, before anybody pressed Link.
+
+    ``workspace`` asks for one workspace's wikis (#107); the answer lists every
+    workspace the account is in so the pane can offer the choice, and a server
+    that answers for a different one than was asked is reported, not listed.
     """
     base_url = canonical_base(base_url)
     if not base_url:
@@ -340,10 +370,16 @@ def remote_wikis(base_url: str, confirmed: bool = False) -> dict:
     token = jamgrafproauth.access_token()
     if not token:
         return _err(_signed_out())
-    lk = {"base_url": base_url, "remote": ""}
+    mine = jamgrafproworkspace.from_token(token)
+    workspace = (workspace or "").strip()
+    if workspace:
+        workspace, wrong = jamgrafproworkspace.choose(workspace, mine)
+        if wrong:
+            return _err(wrong)
+    lk = {"base_url": base_url, "remote": "", "workspace": workspace}
     try:
         with _client() as client:
-            resp = client.get(f"{base_url}/api/wikis", headers=_auth(token))
+            resp = client.get(f"{base_url}/api/wikis", headers=_auth(token, lk))
     except httpx.HTTPError as exc:
         return _err(_unreachable(base_url, exc))
     if resp.status_code == 404:
@@ -357,10 +393,20 @@ def remote_wikis(base_url: str, confirmed: bool = False) -> dict:
         return _refusal(resp, lk, "list") or _err("Unexpected answer.")
 
     body = _json(resp)
+    tenant = str(body.get("tenant") or "")
+    if workspace:
+        wrong = jamgrafproworkspace.server_disagrees(workspace, tenant, base_url)
+        if wrong:
+            return _err(wrong.replace("so nothing was sent", "so its wikis "
+                                      "aren't listed"))
     here = {}
     for w in wikis.list_wikis():
         other = _canonical(wikis.get_link(w["slug"]))
-        if other and other["base_url"] == base_url:
+        # A link that records no workspace can only be said to be this one
+        # when the account has no other.
+        if (other and other["base_url"] == base_url
+                and (other.get("workspace") == tenant
+                     or (not other.get("workspace") and len(mine) <= 1))):
             here.setdefault(other["remote"], w["slug"])
     listed = []
     for w in body.get("wikis") or []:
@@ -373,18 +419,22 @@ def remote_wikis(base_url: str, confirmed: bool = False) -> dict:
             continue
         listed.append({"slug": remote, "name": str(w.get("name") or remote),
                        "linked_to": here.get(remote, "")})
-    return {"ok": True, "error": "", "base_url": base_url,
-            "tenant": str(body.get("tenant") or ""), "wikis": listed}
+    return {"ok": True, "error": "", "base_url": base_url, "tenant": tenant,
+            "workspaces": mine, "wikis": listed}
 
 
-def _ensure_remote(base_url: str, remote: str, name: str = "") -> dict:
+def _ensure_remote(base_url: str, remote: str, name: str = "",
+                   workspace: str = "") -> dict:
     token = jamgrafproauth.access_token()
     if not token:
         return _err(_signed_out())
-    lk = {"base_url": base_url, "remote": remote}
+    lk = {"base_url": base_url, "remote": remote, "workspace": workspace}
+    wrong = _confirm_workspace(lk, token)
+    if wrong:
+        return _err(wrong)
     try:
         with _client() as client:
-            resp = client.put(_wiki_url(lk), headers=_auth(token),
+            resp = client.put(_wiki_url(lk), headers=_auth(token, lk),
                               json={"name": name} if name else None)
     except httpx.HTTPError as exc:
         return _err(_unreachable(base_url, exc))
@@ -457,7 +507,8 @@ def _tracked(slug: str, action: str, run, used: dict | None) -> dict:
     is known, so a process stopped in between leaves "didn't report back"
     on the link rather than nothing -- which the pane would read as never.
     """
-    where = (used["base_url"], used["remote"]) if used else None
+    where = ((used["base_url"], used["remote"], used.get("workspace", ""))
+             if used else None)
     if where:
         try:
             wikis.begin_sync(slug, action, *where)
@@ -489,7 +540,8 @@ def _recorded(slug: str, action: str, out: dict,
         return out
     try:
         done = wikis.record_sync(slug, action, *(
-            (used["base_url"], used["remote"]) if used else ()))
+            (used["base_url"], used["remote"], used.get("workspace", ""))
+            if used else ()))
         why = "" if done else ("this wiki's link changed while it ran, or the "
                                "wiki list couldn't be read")
     except Exception as exc:              # pragma: no cover - disk trouble
@@ -535,7 +587,7 @@ def _push(slug: str, full: bool = False) -> dict:
         try:
             with bundle.open("rb") as fh, _client() as client:
                 resp = client.post(
-                    url, headers=_auth(token),
+                    url, headers=_auth(token, lk),
                     files={"file": (f"{slug}.zip", fh, "application/zip")})
         except httpx.ReadTimeout:
             return _err(_unconfirmed(lk["base_url"], "no answer in time"))
@@ -577,7 +629,8 @@ def _pull(slug: str, full: bool = False) -> dict:
     return out
 
 
-def clone(base_url: str, remote: str, name: str = "") -> dict:
+def clone(base_url: str, remote: str, name: str = "",
+          workspace: str = "") -> dict:
     """Create a **new** local wiki from a remote one, and link it.
 
     Refuses to write into an existing wiki: ``wikis.create_wiki`` always mints a
@@ -597,8 +650,15 @@ def clone(base_url: str, remote: str, name: str = "") -> dict:
     token = jamgrafproauth.access_token()
     if not token:
         return _err(_signed_out())
+    workspace, wrong = jamgrafproworkspace.choose(
+        workspace, jamgrafproworkspace.from_token(token))
+    if wrong:
+        return _err(wrong)
 
-    lk = {"base_url": base_url, "remote": remote}
+    lk = {"base_url": base_url, "remote": remote, "workspace": workspace}
+    wrong = _confirm_workspace(lk, token)
+    if wrong:
+        return _err(wrong)
     local = wikis.create_wiki(name.strip() or remote)
     out = _download_into(local, lk, token, action="clone")
     if not out["ok"]:
@@ -606,7 +666,7 @@ def clone(base_url: str, remote: str, name: str = "") -> dict:
         # as "it worked and the wiki is empty". Take it back out instead.
         wikis.delete_wiki(local)
         return out
-    wikis.set_link(local, base_url, remote)
+    wikis.set_link(local, base_url, remote, workspace)
     out["wiki"] = local
     # A clone IS a first pull, so say so: otherwise a freshly cloned wiki would
     # read "never pulled" beside the pages that pull just brought.
@@ -653,7 +713,8 @@ def _push_incremental(slug: str, lk: dict, token: str) -> dict:
     base = _wiki_url(lk)
     try:
         with _client() as client:
-            their = client.get(f"{base}/wiki-state-vector", headers=_auth(token))
+            their = client.get(f"{base}/wiki-state-vector",
+                               headers=_auth(token, lk))
     except httpx.HTTPError as exc:
         return _err(_unreachable(lk["base_url"], exc))
     if their.status_code == 404:
@@ -684,7 +745,7 @@ def _push_incremental(slug: str, lk: dict, token: str) -> dict:
         with _client() as client:
             resp = client.post(
                 f"{base}/wiki-updates",
-                headers={**_auth(token), "Content-Type": "application/json"},
+                headers={**_auth(token, lk), "Content-Type": "application/json"},
                 content=payload)
     except httpx.ReadTimeout:
         return _err(_unconfirmed(lk["base_url"], "no answer in time"))
@@ -712,7 +773,7 @@ def _pull_incremental(slug: str, lk: dict, token: str) -> dict:
         with _client() as client:
             resp = client.post(
                 f"{base}/wiki-changelog",
-                headers={**_auth(token), "Content-Type": "application/json"},
+                headers={**_auth(token, lk), "Content-Type": "application/json"},
                 content=ours)
     except httpx.HTTPError as exc:
         return _err(_unreachable(lk["base_url"], exc))
@@ -757,7 +818,7 @@ def _download_into(slug: str, lk: dict, token: str, action: str) -> dict:
         bundle = Path(tmp) / "remote.zip"
         try:
             with _client() as client:
-                with client.stream("GET", url, headers=_auth(token)) as resp:
+                with client.stream("GET", url, headers=_auth(token, lk)) as resp:
                     bad = _refusal(resp, lk, action, streaming=True)
                     if bad:
                         return bad
@@ -827,8 +888,10 @@ def _client() -> httpx.Client:
                         headers={"User-Agent": _UA})
 
 
-def _auth(token: str) -> dict:
-    return {"Authorization": f"Bearer {token}"}
+def _auth(token: str, lk: dict | None = None) -> dict:
+    """The bearer token, and the workspace the link is in (#107) if it names one."""
+    return {"Authorization": f"Bearer {token}",
+            **jamgrafproworkspace.header((lk or {}).get("workspace"))}
 
 
 def _ready(slug: str) -> dict:
@@ -841,7 +904,41 @@ def _ready(slug: str) -> dict:
     token = jamgrafproauth.access_token()
     if not token:
         return _err(_signed_out())
+    wrong = _confirm_workspace(lk, token)
+    if wrong:
+        return _err(wrong)
     return {"ok": True, "error": "", "link": lk, "token": token}
+
+
+def _confirm_workspace(lk: dict, token: str) -> str:
+    """Make sure a request for ``lk`` lands in its workspace; "" when it will.
+
+    The server falls back to the account's first workspace when it won't honour
+    the one named, so a mismatch is invisible from the transfer itself -- it
+    succeeds, into the wrong wiki. Ask first: ``GET /api/wikis`` echoes the
+    workspace the server resolved. Skipped only when the token shows a single
+    workspace, which is all the server could resolve to; see `jamgrafproworkspace`.
+    """
+    wanted = lk.get("workspace", "")
+    ask, wrong = jamgrafproworkspace.before_transfer(
+        wanted, jamgrafproworkspace.from_token(token))
+    if wrong or not ask:
+        return wrong
+    base_url = lk["base_url"]
+    try:
+        with _client() as client:
+            resp = client.get(f"{base_url}/api/wikis", headers=_auth(token, lk))
+    except httpx.HTTPError as exc:
+        return _unreachable(base_url, exc)
+    if resp.status_code == 404:
+        return (f"{base_url} can't say which workspace a request lands in -- it "
+                "may be an older Jamgraf Pro -- so it can't be confirmed that "
+                f"this goes to “{wanted}”. Nothing was sent.")
+    if resp.status_code != 200:
+        bad = _refusal(resp, lk, "workspace check")
+        return bad["error"] if bad else "Unexpected answer."
+    return jamgrafproworkspace.server_disagrees(
+        wanted, str(_json(resp).get("tenant") or ""), base_url)
 
 
 def _signed_out() -> str:

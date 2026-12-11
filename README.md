@@ -328,6 +328,11 @@ can clone one or link to it without copying a slug by hand. A push doesn't creat
 the wiki: tick *Create it on Jamgraf Pro* when linking, or press *Create it
 there*, and Jamgraf makes it (that takes an owner or admin of your workspace; on
 an older server, *Open Jamgraf Pro…* goes to the page where you make one).
+If your account is in more than one Jamgraf Pro workspace, the pane asks which
+one, lists that workspace's wikis, and the link remembers it. Push and pull
+check first that the server will really put the transfer there, and send
+nothing if it won't, because otherwise the server quietly uses your first
+workspace. A link made before Jamgraf remembered this waits for you to choose.
 An old `kahala.…` address still works — Jamgraf swaps in its `jamgraf.…`
 successor itself rather than following the server's redirect, which would hand
 your sign-in token to whatever host a redirect names.
