@@ -227,6 +227,15 @@ smoke_boot "Jamgraf" dist/Jamgraf.app/Contents/MacOS/Jamgraf JAMGRAF_ 8899
 # existing Claude Desktop config breaks with it — so it fails the build here.
 smoke_boot "as Waikiki" dist/Jamgraf.app/Contents/MacOS/Waikiki WAIKIKI_ 8898
 
+# And as Claude starts it: MCP mode, where the bundle runs as a relay and starts
+# ITSELF again as the server (jamgraf/mcprelay.py). The suite cannot reach that
+# path — only a frozen bundle restarts its own executable — so it is checked
+# here, under both names, before the bundle can ship.
+python3 scripts/mcp_smoke.py --label "Jamgraf" --env-prefix JAMGRAF_ \
+    --expect-version "$SOURCE_VER" -- dist/Jamgraf.app/Contents/MacOS/Jamgraf
+python3 scripts/mcp_smoke.py --label "as Waikiki" --env-prefix WAIKIKI_ \
+    --expect-version "$SOURCE_VER" -- dist/Jamgraf.app/Contents/MacOS/Waikiki
+
 # Zip the .app for a GitHub release asset (preserves the bundle structure).
 cd dist
 ditto -c -k --sequesterRsrc --keepParent "Jamgraf.app" "Jamgraf-macos.zip"

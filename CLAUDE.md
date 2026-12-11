@@ -25,6 +25,23 @@ two in parity (same substance, different voice) whenever you change either.
   seam** (`file_move` / `close_wiki_handles` / `OPEN_FILES_CAN_MOVE`) that is
   the only thing allowed to know whether this OS will move an open file.
 - `jamgraf/mcp_server.py` — FastMCP tool surface; shares `store`/`rag` with the API.
+- `jamgraf/mcprelay.py` — **what Claude actually starts** as the MCP server: a
+  relay that runs `mcp_server` as its child (`JAMGRAF_MCP_CHILD=1`) and, at the
+  next request after the installed code changes, restarts it on the new code
+  and replays the client's `initialize`. Claude keeps one MCP process per
+  session, so before this an upgrade left agents on the old code, writing the
+  registry without the new lock and syncing without recording it. Load-bearing:
+  it restarts **only when nothing is in flight** in either direction (a
+  `subscriptions/listen` stream doesn't count — it never answers — and is
+  re-sent to the new child under the same id); it **opens no wiki** (rule 14:
+  a handle here is one `db.file_move` can't close); it **imports everything up
+  front**, because the updater deletes the bundle it is running from; a crash
+  is **reported**, never retried silently, with no active wiki carried over
+  (rule 4); and `JAMGRAF_MCP_CHILD` is a **permanent name**, since relays
+  already running will start children from every later release (renamed,
+  they would start a second relay instead of a server).
+  `scripts/mcp_smoke.py` checks the bundled path at build time, the one the
+  suite can't reach. See `docs/mcp-relay.md`; `tests/test_mcp_relay.py`.
 - `jamgraf/collab.py` — CRDT rooms + the debounced snapshot flusher.
 - `jamgraf/metaschema.py` — the metadata declaration a template may carry
   (`name[*]: type`) compiled to `pydantic` checks. Pure, sits below `store`; it
@@ -120,6 +137,8 @@ two in parity (same substance, different voice) whenever you change either.
   the browser fallback, the Credential Manager, what Windows does not get — and
   which claims are measured, which are CI-only, and which are not verified yet.
 - `docs/deep-links.md` — the `jamgraf://` scheme and why it is an allow-list.
+- `docs/mcp-relay.md` — why Claude's MCP server is a relay, what it restarts
+  and when, and the cases it deliberately does not paper over.
 - `docs/calendar-feeds.md` — subscribed calendars: why the fetch is
   server-side, why the host allow-list is the only thing keeping that route from
   being an open proxy, and what recurrence expansion has to get right.
