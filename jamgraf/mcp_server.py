@@ -15,6 +15,8 @@ with no active wiki rather than inheriting one. That is deliberate: see
     append_to_page() … then switch_wiki("crosslake") to move deliberately.
 
 Run over stdio (Claude Desktop):  python -m jamgraf.mcp_server
+That starts `jamgraf.mcprelay`, which runs this same module again as its child
+(`JAMGRAF_MCP_CHILD=1`) and restarts it onto new code after an upgrade.
 Live-edit tools POST to the running web app (which owns the CRDT rooms) with an
 X-Jamgraf-Wiki header; read/search tools open the wiki's SQLite file directly.
 """
@@ -32,7 +34,7 @@ from fastmcp import FastMCP
 from mcp.types import Icon
 
 from . import (accesslog, bugreports, config, db, deeplink, edits, elements,
-               imagegen, jamgrafpro, rag, render, store, structure, wikis)
+               imagegen, jamgrafpro, mcprelay, rag, render, store, structure, wikis)
 from . import __version__ as _pkg_version
 
 WEB = config.WEB_URL
@@ -1443,6 +1445,12 @@ def _silence_stdout_noise() -> None:
 
 
 def main() -> None:
+    # The command Claude runs is a relay, and this server is its child: Claude
+    # keeps one process for a whole session, so serving from it directly is how
+    # an upgraded install went on running the old code (see jamgraf/mcprelay.py).
+    # Decided before anything opens a wiki — the relay must hold none.
+    if not mcprelay.is_child():
+        sys.exit(mcprelay.main())
     _silence_stdout_noise()
     db.init_db()
     accesslog.setup()

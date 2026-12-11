@@ -643,6 +643,19 @@ reopen Claude Desktop** (⌘Q). Two forms:
 > MCP server and the window share the same wikis. The in-app Help page fills this
 > in for you.
 
+**Updating doesn't need a Claude restart.** Claude starts an MCP server once and
+keeps it for the whole session, so the command above starts a small **relay**,
+and the real server runs behind it. When Jamgraf is updated (the app, `pip
+install -U`, or a `git pull` in a checkout), the relay notices at the next tool
+call, waits until nothing is in progress, starts the server on the new code and
+replays Claude's handshake to it. Claude carries on without noticing, apart from
+one thing: a new server has no active wiki, so the agent is asked to
+`switch_wiki` again rather than being guessed for. A server that crashes is
+handled the same way. The call it was running reports that it may or may not
+have landed, and the next call starts a fresh one. A server started *before* the
+relay existed is the one exception, and needs a single Claude restart. See
+**[docs/mcp-relay.md](docs/mcp-relay.md)**.
+
 Then, in Claude: *"list the jamgraf wikis and switch to Beaconlight."* Claude
 must `switch_wiki` before it can read or write — this is what keeps wikis from
 mixing. Open a page's editor and ask Claude to add a section; watch it type in
