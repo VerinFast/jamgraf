@@ -6,6 +6,10 @@
     <a class="btn" href="/index">📑 Back to Index</a>
   </div>
 
+  {% if stats.busy or stats.unreadable %}
+  {# Counts we could not take are not zeros: say why there are none. #}
+  <p class="muted wikistats">No counts right now — {{ stats.reason }}.</p>
+  {% else %}
   <div class="statgrid">
     <div class="stat"><span class="num">{{ stats.articles }}</span><span class="lbl">Articles</span></div>
     <div class="stat"><span class="num">{{ stats.links }}</span><span class="lbl">Internal links</span></div>
@@ -15,6 +19,7 @@
     <div class="stat"><span class="num">{{ stats.trashed }}</span><span class="lbl">In trash</span></div>
     <div class="stat"><span class="num">{{ (stats.bytes / 1048576) | round(2) }}<small> MB</small></span><span class="lbl">Size on disk</span></div>
   </div>
+  {% endif %}
 
   <h3>Activity — last 7 days</h3>
   <p class="muted">Page reads and writes per day, split Human vs AI. (Live

@@ -6,6 +6,7 @@ import anyio
 import asyncio
 import difflib
 import functools
+import html
 import json
 import os
 import signal
@@ -109,7 +110,9 @@ async def lifespan(app: FastAPI):
                         "BACKUP ok", status=200,
                         detail=f"{res['name']} ({len(res['wikis'])} wikis"
                                + (f", skipped unreadable: {', '.join(skipped)}"
-                                  if skipped else "") + ")")
+                                  if skipped else "")
+                               + (f", skipped locked: {', '.join(res['busy'])}"
+                                  if res.get("busy") else "") + ")")
             except Exception as exc:
                 print(f"[jamgraf] scheduled backup failed: {exc}")
             try:
@@ -422,8 +425,13 @@ def wiki_unreadable(request: Request, exc: db.WikiUnreadable):
             "error": "wiki_unreadable", "wiki": slug, "reason": exc.reason,
             "path": path, "detail": str(exc)})
     try:
-        others = [dict(w, **{"ok": wikis.health(w["slug"])["ok"]})
-                  for w in wikis.list_wikis() if w["slug"] != slug]
+        # A wiki that is only busy stays switchable: it is fine, and will very
+        # likely open by the time the click lands.
+        others = []
+        for w in wikis.list_wikis():
+            if w["slug"] != slug:
+                h = wikis.health(w["slug"])
+                others.append(dict(w, ok=h["ok"] or bool(h.get("busy"))))
         return templates.TemplateResponse(request, "unreadable.html", {
             "wiki": slug,
             "wiki_name": wikis.name_of(slug),
@@ -440,6 +448,37 @@ def wiki_unreadable(request: Request, exc: db.WikiUnreadable):
             f"<p><a href=\"/wikis\">Manage wikis</a> to switch wiki or open a "
             f"backup. The file has been left untouched.</p>"
             f"<!-- {inner} -->"))
+
+
+def _wiki_busy(request: Request, exc: Exception):
+    """A lock SQLite would not wait out, on any route: say busy, not 500.
+
+    `wikis.health`/`stats` already report a lock rather than raise, but any
+    route reading a wiki can meet one mid-request. It is contention, not
+    damage, so the answer is a 503 that says so and retries itself — never the
+    "can't be read" page, which would tell someone a healthy wiki is broken.
+    Anything else arriving as one of these types is ours and stays a 500.
+    """
+    reason = db.busy_reason(exc)
+    if reason is None:
+        raise exc
+    slug = db.active_wiki()
+    headers = {"Retry-After": "2"}
+    if request.url.path.startswith("/api/") or request.url.path.startswith("/mcp"):
+        return JSONResponse(status_code=503, headers=headers, content={
+            "error": "wiki_busy", "wiki": slug, "reason": reason, "retry": True})
+    name = html.escape(wikis.name_of(slug) if slug else "This wiki")
+    refresh = ('<meta http-equiv="refresh" content="2">'
+               if request.method == "GET" else "")
+    return HTMLResponse(status_code=503, headers=headers, content=(
+        f"{refresh}<h1>{name} is busy</h1><p>{html.escape(reason)}.</p>"
+        f"<p>Nothing is wrong with the wiki. "
+        f"{'This page reloads on its own. ' if refresh else ''}"
+        f"<a href=\"/wikis\">Manage wikis</a></p>"))
+
+
+for _busy_type in db.busy_errors():
+    app.add_exception_handler(_busy_type, _wiki_busy)
 
 
 class _StarletteChannel:
@@ -1773,6 +1812,9 @@ async def backups_run_now(request: Request):
         # covers less than you think is worse than one that failed loudly.
         msg += (f" — skipped {', '.join(res['skipped'])}: "
                 f"the file could not be read")
+    if res.get("busy"):
+        msg += (f" — skipped {', '.join(res['busy'])}: in use, try again "
+                f"in a moment")
     return RedirectResponse(f"/settings?msg={quote(msg)}", status_code=303)
 
 

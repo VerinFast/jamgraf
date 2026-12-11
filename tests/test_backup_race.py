@@ -18,6 +18,7 @@ deterministically rather than by winning a race.
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -188,3 +189,182 @@ def test_the_active_wiki_locked_gets_a_busy_banner_not_a_damage_one(
     assert resp.status_code == 200, resp.text[:300]
     assert "is busy.</strong>" in resp.text
     assert "can’t be read" not in resp.text
+
+
+# ------------------------------------------- review: publishing and staging --
+
+def test_a_rerun_that_skips_a_wiki_keeps_its_earlier_copy(wiki, monkeypatch):
+    """Same minute, second run can't read `main`: main's first copy survives.
+
+    Replacing the folder whole discarded it — possibly the last good backup of
+    the very wiki that had just become unreadable.
+    """
+    _seed("main")
+    wikis.create_wiki("Second")
+    _seed("second")
+    first = backups.run_backup()
+    assert first["ok"], first
+    kept = (backups._root() / first["name"] / "main.db").read_bytes()
+
+    real = db.backup_db
+
+    def main_now_damaged(src, dst):
+        if dst.endswith("main.db"):
+            raise db.WikiUnreadable("main", "damaged", src)
+        real(src, dst)
+
+    monkeypatch.setattr(db, "backup_db", main_now_damaged)
+    second = backups.run_backup()
+
+    assert second["ok"] and second["skipped"] == ["main"], second
+    assert second["name"] == first["name"]
+    snap = backups._root() / second["name"]
+    assert sorted(p.name for p in snap.glob("*.db")) == ["main.db", "second.db"]
+    assert (snap / "main.db").read_bytes() == kept
+
+
+def test_a_locked_wiki_is_left_out_without_costing_the_others(wiki, monkeypatch):
+    _seed("main")
+    wikis.create_wiki("Second")
+    _seed("second")
+    real = db.backup_db
+
+    def main_locked(src, dst):
+        if dst.endswith("main.db"):
+            open(dst, "wb").close()                  # half-started, then refused
+            raise _locked()
+        real(src, dst)
+
+    monkeypatch.setattr(db, "backup_db", main_locked)
+    res = backups.run_backup()
+
+    assert res["ok"], res
+    assert res["busy"] == ["main"] and res["skipped"] == []
+    assert backups.list_backups()[0]["wikis"] == ["second"]
+
+
+def test_another_runs_staging_folder_is_left_alone(wiki):
+    """Two processes sharing a data folder each stage in a folder of their own."""
+    import datetime
+    _seed("main")
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
+    theirs = backups._root() / f".{stamp}.99999.feedface.partial"
+    theirs.mkdir(parents=True)
+    (theirs / "other.db").write_bytes(b"theirs, mid-copy")
+
+    res = backups.run_backup()
+
+    assert res["ok"], res
+    assert (theirs / "other.db").read_bytes() == b"theirs, mid-copy"
+
+
+def test_a_crashed_runs_staging_folder_is_swept_once_it_is_old(wiki):
+    import os
+    import time
+    _seed("main")
+    old = backups._root() / ".2026-01-01_0000.1.dead.partial"
+    old.mkdir(parents=True)
+    (old / "main.db").write_bytes(b"x" * 1024)
+    ancient = time.time() - backups.STALE_PARTIAL_SECONDS - 60
+    os.utime(old, (ancient, ancient))
+    young = backups._root() / ".2026-01-01_0001.2.live.partial"
+    young.mkdir(parents=True)
+
+    assert backups.run_backup()["ok"]
+    assert not old.exists(), "a dead run's databases stay on disk forever"
+    assert young.exists(), "a run that may still be going was removed"
+
+
+# ------------------------------------------------ review: busy, everywhere --
+
+def test_every_lock_message_counts_and_nothing_else_does():
+    for msg in ("database is locked", "database table is locked: pages",
+                "database schema is locked: main"):
+        assert db.busy_reason(sqlite3.OperationalError(msg)) is not None, msg
+
+    coded = sqlite3.OperationalError("whatever the text says")
+    coded.sqlite_errorcode = 6 | (1 << 8)            # SQLITE_LOCKED_SHAREDCACHE
+    assert db.busy_reason(coded) is not None
+    coded.sqlite_errorcode = 1                        # SQLITE_ERROR
+    assert db.busy_reason(coded) is None
+    assert db.busy_reason(sqlite3.OperationalError("no such table: pages")) is None
+
+
+def test_a_lock_on_any_page_is_a_busy_503_not_a_500(wiki, monkeypatch):
+    _seed("main")
+    monkeypatch.setattr(store, "all_tags", lambda *a, **k: (_ for _ in ()).throw(
+        _locked()))
+    monkeypatch.setattr(store, "list_pages", lambda *a, **k: (_ for _ in ()).throw(
+        _locked()))
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        page = client.get("/index")
+        api = client.get("/api/pages")
+
+    assert page.status_code == 503, page.text[:300]
+    assert page.headers.get("retry-after") == "2"
+    assert "is busy" in page.text and "can’t be read" not in page.text
+    assert api.status_code == 503
+    assert api.json()["error"] == "wiki_busy" and api.json()["retry"] is True
+
+
+def test_an_operational_error_that_is_not_a_lock_stays_a_500(wiki, monkeypatch):
+    _seed("main")
+    monkeypatch.setattr(store, "list_pages", lambda *a, **k: (_ for _ in ()).throw(
+        sqlite3.OperationalError("no such column: nope")))
+    with TestClient(app, client=("127.0.0.1", 12345),
+                    raise_server_exceptions=False) as client:
+        assert client.get("/api/pages").status_code == 500
+
+
+def test_wiki_info_does_not_show_zeros_it_could_not_count(wiki, monkeypatch):
+    _seed("main")
+    real = wikis.stats
+
+    def busy_stats(slug):
+        out = real(slug)
+        out.update(busy=True, reason=db.BUSY_REASON,
+                   articles=0, links=0, links_resolved=0, trashed=0)
+        return out
+
+    monkeypatch.setattr(wikis, "stats", busy_stats)
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        resp = client.get("/info")
+    assert resp.status_code == 200
+    assert "No counts right now" in resp.text
+    assert 'class="statgrid"' not in resp.text
+
+
+def test_a_busy_wiki_stays_switchable_from_the_recovery_page(wiki, monkeypatch):
+    _seed("main")
+    wikis.create_wiki("Second")
+    _seed("second")
+    real = db.get_conn
+
+    def get_conn(*a, **k):
+        if db.active_wiki() == "main":
+            raise db.WikiUnreadable("main", "damaged", None)
+        if db.active_wiki() == "second":
+            raise _locked()
+        return real(*a, **k)
+
+    monkeypatch.setattr(db, "get_conn", get_conn)
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        resp = client.get("/?wiki=main")
+    assert resp.status_code == 503, resp.status_code
+    button = resp.text.split(">Second</button>")[0].rsplit("<button", 1)[1]
+    assert "disabled" not in button, button
+
+
+def test_each_run_stages_in_a_folder_no_other_run_uses(wiki, monkeypatch):
+    _seed("main")
+    real = db.backup_db
+    staged: list[str] = []
+
+    def note(src, dst):
+        staged.append(Path(dst).parent.name)
+        real(src, dst)
+
+    monkeypatch.setattr(db, "backup_db", note)
+    backups.run_backup()
+    backups.run_backup()
+    assert len(staged) == 2 and staged[0] != staged[1], staged
