@@ -85,7 +85,7 @@ jobs:
           tests/test_shellenv.py
           tests/test_secretstore.py
           tests/test_capabilities.py
-          tests/test_kahala_sync.py
+          tests/test_jamgraf_pro_sync.py
           tests/test_markdown_roundtrip.py
           tests/test_export_import_parity.py
           tests/test_mcp_tools.py

@@ -1124,7 +1124,7 @@ def apply_template(tpl: dict, title: str = "") -> str:
     schema — a ``template:`` frontmatter property is stamped in so the page
     remembers what it is meant to be. The stamp lives in the markdown rather than
     in a column because the markdown is the projection of the canonical Y.Doc: it
-    rides along with versions, exports and the Kahala interchange round-trip,
+    rides along with versions, exports and the Jamgraf Pro interchange round-trip,
     where a side-table pointer would be lost. It is also visible and editable —
     a human can retype it to re-bind an old page to a template, or delete it to
     opt out.
@@ -1170,10 +1170,10 @@ def get_image(image_id: int) -> Optional[dict]:
 
 
 # --- Wiki-interchange: canonical Y.Doc snapshot + changelog round-trip --------
-# The repository is the chokepoint for the Kahala <-> Jamgraf round-trip too:
+# The repository is the chokepoint for the Jamgraf Pro <-> Jamgraf round-trip too:
 # routes/MCP call these, never the CRDT layer directly. "Produce" exports this
-# wiki's content for import-up to Kahala; "consume" applies content sent
-# export-down from Kahala. All payloads are content-only (no tenant_id/wiki_id/
+# wiki's content for import-up to Jamgraf Pro; "consume" applies content sent
+# export-down from Jamgraf Pro. All payloads are content-only (no tenant_id/wiki_id/
 # permissions — those are the server's to re-attach) and local embeddings are
 # regenerated on import, never shipped. See ``jamgraf/ydoc.py``.
 
@@ -1300,7 +1300,7 @@ def _export_templates() -> List[dict]:
 #
 # The bundle above ships every page in full: re-syncing a 215-page wiki that
 # differs by one paragraph pushes ~57MB. These three are the incremental cousin,
-# and they mirror Kahala's ``store_interchange`` exactly so the two ends cannot
+# and they mirror Jamgraf Pro's ``store_interchange`` exactly so the two ends cannot
 # disagree about what a state vector means.
 #
 # Pages carry their own comparison mechanism (a Yjs state vector). Elements,
@@ -1435,7 +1435,7 @@ def _unwrap_double_changelog(raw: bytes) -> tuple[bytes, bool]:
     peer that wraps an already-serialized envelope a second time puts JSON
     there instead, and the CRDT decoder then reads past the end of the buffer —
     an error that says nothing about what actually happened. We shipped that bug
-    ourselves, and Kahala still has it, so tolerate the shape on the way in.
+    ourselves, and Jamgraf Pro still has it, so tolerate the shape on the way in.
 
     Safe to unwrap: the inner payload is a full ``Changelog`` envelope with its
     own version gate, which runs on apply exactly as it would have anyway. The

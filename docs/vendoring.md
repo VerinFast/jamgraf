@@ -25,7 +25,7 @@ must stay in lockstep:
 ### What it is
 
 `wiki_interchange` is the **shared, content-only Y.Doc interchange format** for
-the Kahala ⟷ Jamgraf round-trip (RFC [atd-v3-kahala], decision D3: the format is
+the Jamgraf Pro ⟷ Jamgraf round-trip (RFC [atd-v3-kahala], decision D3: the format is
 a small library both sides vendor + version-pin, not a service and not on PyPI).
 Jamgraf consumes it through `jamgraf/ydoc.py`:
 
@@ -47,7 +47,7 @@ Jamgraf consumes it through `jamgraf/ydoc.py`:
   **rejects** an incompatible envelope rather than merging bad bytes.
 
 The format carries **content only** — no `tenant_id` / `wiki_id` / permissions
-(server-owned, re-attached by Kahala) and no RAG chunks/embeddings (derived,
+(server-owned, re-attached by Jamgraf Pro) and no RAG chunks/embeddings (derived,
 regenerated locally on import). The vendored guards enforce this on both encode
 and decode.
 
@@ -57,7 +57,7 @@ and decode.
 *carries* is the oldest spec that can read **its kind** — `PAGE_ENVELOPE_SPEC`
 (1: a page snapshot/changelog is unchanged since v1) or `WIKI_ENVELOPE_SPEC` (2).
 That split is why bumping the spec here does not break the per-page round-trip
-against a **deployed** Kahala: its image is pinned by content hash, so a spec-2
+against a **deployed** Jamgraf Pro server: its image is pinned by content hash, so a spec-2
 Jamgraf routinely meets a spec-1 peer, and a page snapshot stamped with the
 producer's build number would be rejected by a peer that understands it perfectly.
 `MIN_COMPATIBLE_SPEC_VERSION` stays `1` — v2 is additive, so this build still
@@ -76,8 +76,8 @@ v3 gives the changelog those sections, and gives the state vector digests of
 what the sender already holds so only the difference travels. One thing it still
 cannot fix by itself: a per-page changelog is a Yjs update that names the
 *sender's* image ids, so `store.apply_wiki_changelog` remaps them from the
-envelope's `image_ids` after the merge, and `kahala.py` falls back to a full
-bundle if any reference still fails to resolve. See `docs/kahala-sync.md`.
+envelope's `image_ids` after the merge, and `jamgrafpro.py` falls back to a full
+bundle if any reference still fails to resolve. See `docs/jamgraf-pro-sync.md`.
 
 ### Version and revision are not the same pin
 
@@ -108,7 +108,7 @@ exactly. See `docs/data-safety.md` question 4 for the numbers and the trade-off;
 
 The desktop app bundles its own Python; there is no package index at install
 time, and the library must stay byte-for-byte in lockstep with the in-monorepo
-Kahala service through the version gate. Vendoring makes the pin explicit and the
+Jamgraf Pro service through the version gate. Vendoring makes the pin explicit and the
 build self-contained.
 
 ### Re-sync steps

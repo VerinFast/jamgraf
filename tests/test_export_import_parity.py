@@ -2,7 +2,7 @@
 
 An export you cannot restore is not a backup — it is a file that looks like one,
 and the person finds out on the day they need it. That is not hypothetical here:
-Kahala's whole-wiki bundle was *produced* by `store.export_wiki_bundle` and
+Jamgraf Pro's whole-wiki bundle was *produced* by `store.export_wiki_bundle` and
 *consumed* by `store.import_wiki_bundle` for a whole release, and still could not
 be opened, because the only door a person could reach (`wikis.import_from`) knew
 one archive shape and reported a valid bundle as "not a Jamgraf wiki file".

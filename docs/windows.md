@@ -88,7 +88,7 @@ claim them, or both pages describe affordances the page has not got.
 `secretstore` refuses to fall back to a file when a machine has no secure store
 (rule 11), and the reason is specific: the wiki file *is* what "Save wiki"
 exports, and `app_config.json` is plaintext in the data directory. A Windows
-build could have honoured that by refusing to sign in to Kahala at all. Windows
+build could have honoured that by refusing to sign in to Jamgraf Pro at all. Windows
 has a real store, so it got a real backend instead — `jamgraf/wincreds.py`, the
 Credential Manager through `advapi32`.
 
@@ -97,7 +97,7 @@ platform:
 
 * **`CRED_PERSIST_LOCAL_MACHINE`, never `ENTERPRISE`.** Enterprise credentials
   roam with the user's profile to every machine they sign in to, which would
-  hand this machine's Kahala refresh token to all of them — rule 11's "a
+  hand this machine's Jamgraf Pro refresh token to all of them — rule 11's "a
   credential must not travel", with a Win32 constant on it.
 * **The target carries the service name**, so a person can find and delete
   everything Jamgraf owns in Credential Manager without guessing.
