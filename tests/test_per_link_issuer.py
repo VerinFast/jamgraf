@@ -11,9 +11,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from jamgraf import appconfig, kahala, kahalaauth, wikis
+from jamgraf import appconfig, jamgrafpro, jamgrafproauth, wikis
 from jamgraf.api import app
-from tests.test_kahala_sync import (  # noqa: F401  (pytest fixtures)
+from tests.test_jamgraf_pro_sync import (  # noqa: F401  (pytest fixtures)
     _no_network_by_default, _no_real_keychain, http)
 from tests.test_jamgraf_pro_workspace import _run_picker
 
@@ -22,17 +22,17 @@ OTHER = "https://kc.elsewhere.example/realms/theirs"   # what the other server u
 BASE = "https://jamgraf.example"
 ELSEWHERE = "https://pro.elsewhere.example"
 
-_REAL_ADVERTISED = kahalaauth.advertised_issuer
+_REAL_ADVERTISED = jamgrafproauth.advertised_issuer
 
 
 @pytest.fixture(autouse=True)
 def _home(monkeypatch):
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: HOME)
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: HOME)
 
 
 def _discovery(monkeypatch):
     """Undo the shared fixture's "nothing advertised" stub for this test."""
-    monkeypatch.setattr(kahalaauth, "advertised_issuer", _REAL_ADVERTISED)
+    monkeypatch.setattr(jamgrafproauth, "advertised_issuer", _REAL_ADVERTISED)
 
 
 def _metadata(base, issuer, resource=None):
@@ -48,7 +48,7 @@ def _tokens(monkeypatch):
     def token(iss=None, *a, **k):
         asked.append(iss or HOME)
         return {HOME: "token-home", OTHER: "token-other"}.get(iss or HOME)
-    monkeypatch.setattr(kahalaauth, "access_token", token)
+    monkeypatch.setattr(jamgrafproauth, "access_token", token)
     return asked
 
 
@@ -58,7 +58,7 @@ def _tokens(monkeypatch):
 def test_a_server_names_its_own_sign_in(http, monkeypatch):
     _discovery(monkeypatch)
     seen = http(lambda r: _metadata(ELSEWHERE, OTHER + "/"))
-    assert kahalaauth.advertised_issuer(ELSEWHERE) == OTHER
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE) == OTHER
     assert [r.url.path for r in seen] == ["/.well-known/oauth-protected-resource"]
     assert "authorization" not in seen[0].headers, "discovery carries no token"
 
@@ -78,17 +78,17 @@ def test_a_server_names_its_own_sign_in(http, monkeypatch):
 def test_anything_short_of_a_clear_answer_is_nothing(http, monkeypatch, answer):
     _discovery(monkeypatch)
     seen = http(lambda r: answer)
-    assert kahalaauth.advertised_issuer(ELSEWHERE) == ""
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE) == ""
     assert len(seen) == 1, "a redirect was followed"
 
 
 def test_the_pane_never_asks_the_network(http, monkeypatch):
     _discovery(monkeypatch)
     seen = http(lambda r: _metadata(ELSEWHERE, OTHER))
-    assert kahalaauth.advertised_issuer(ELSEWHERE, cached_only=True) == ""
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE, cached_only=True) == ""
     assert not seen
-    kahalaauth.advertised_issuer(ELSEWHERE)
-    assert kahalaauth.advertised_issuer(ELSEWHERE, cached_only=True) == OTHER
+    jamgrafproauth.advertised_issuer(ELSEWHERE)
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE, cached_only=True) == OTHER
     assert len(seen) == 1
 
 
@@ -99,20 +99,20 @@ def test_precedence_configured_then_recorded_then_advertised_then_default(
         wiki, http, monkeypatch):
     _discovery(monkeypatch)
     http(lambda r: _metadata(BASE, "https://sso.jamgraf.example/realms/x"))
-    assert kahala.issuer_for(BASE) == HOME                       # nothing known
-    assert kahala.issuer_for(BASE, discover=True) == "https://sso.jamgraf.example/realms/x"
+    assert jamgrafpro.issuer_for(BASE) == HOME                       # nothing known
+    assert jamgrafpro.issuer_for(BASE, discover=True) == "https://sso.jamgraf.example/realms/x"
     wikis.set_link("main", BASE, "notes", issuer="https://kc.recorded/realms/y")
-    assert kahala.issuer_for(BASE) == "https://kc.recorded/realms/y"
+    assert jamgrafpro.issuer_for(BASE) == "https://kc.recorded/realms/y"
     monkeypatch.setattr(appconfig, "get", lambda k, d=None: (
         {BASE + "/": "https://kc.configured/realms/z/"} if k == "kahala_issuers" else d))
-    assert kahala.issuer_for(BASE) == "https://kc.configured/realms/z"
+    assert jamgrafpro.issuer_for(BASE) == "https://kc.configured/realms/z"
 
 
 def test_a_link_made_before_95_keeps_the_install_wide_sign_in(wiki, http, monkeypatch):
     asked = _tokens(monkeypatch)
     wikis.set_link("main", BASE, "notes")                        # no issuer recorded
     http(lambda r: httpx.Response(200, content=b""))
-    kahala._ready("main")
+    jamgrafpro._ready("main")
     assert asked == [HOME]
 
 
@@ -125,10 +125,10 @@ def test_linking_records_what_the_server_advertised(wiki, http, monkeypatch):
             return _metadata(ELSEWHERE, OTHER)
         return httpx.Response(200, json={})
     http(handler)
-    assert kahala.link("main", ELSEWHERE, "notes")["ok"]
+    assert jamgrafpro.link("main", ELSEWHERE, "notes")["ok"]
     assert wikis.get_link("main")["issuer"] == OTHER
     assert asked == [OTHER]
-    assert kahala.status("main")["issuer"] == OTHER
+    assert jamgrafpro.status("main")["issuer"] == OTHER
 
 
 def test_a_token_goes_only_to_the_server_whose_realm_minted_it(wiki, http, monkeypatch):
@@ -143,8 +143,8 @@ def test_a_token_goes_only_to_the_server_whose_realm_minted_it(wiki, http, monke
         sent.append((request.url.host, request.headers.get("authorization")))
         return httpx.Response(500)
     http(handler)
-    kahala.push("main")
-    kahala.push("theirs")
+    jamgrafpro.push("main")
+    jamgrafpro.push("theirs")
     by_host = {host: auth for host, auth in sent}
     assert by_host == {"jamgraf.example": "Bearer token-home",
                        "pro.elsewhere.example": "Bearer token-other"}
@@ -159,11 +159,11 @@ def test_relinking_without_discovery_keeps_the_recorded_issuer(wiki):
 
 
 def test_signed_out_names_the_server_that_is_missing(wiki, http, monkeypatch):
-    monkeypatch.setattr(kahalaauth, "access_token", lambda *a, **k: None)
+    monkeypatch.setattr(jamgrafproauth, "access_token", lambda *a, **k: None)
     wikis.set_link("main", ELSEWHERE, "notes", issuer=OTHER)
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert not out["ok"] and OTHER in out["error"]
-    listed = kahala.remote_wikis(ELSEWHERE, confirmed=True)
+    listed = jamgrafpro.remote_wikis(ELSEWHERE, confirmed=True)
     assert listed["signed_out"] and listed["issuer"] == OTHER
 
 
@@ -174,15 +174,15 @@ def test_sign_ins_to_two_realms_live_side_by_side(_no_real_keychain):
     vault = _no_real_keychain
     vault[f"kahala:{HOME}"] = "refresh-home"
     vault[f"kahala:{OTHER}"] = "refresh-other"
-    assert kahalaauth.signed_in() and kahalaauth.signed_in(OTHER)
-    kahalaauth.sign_out(OTHER)
-    assert kahalaauth.signed_in(HOME) and not kahalaauth.signed_in(OTHER)
+    assert jamgrafproauth.signed_in() and jamgrafproauth.signed_in(OTHER)
+    jamgrafproauth.sign_out(OTHER)
+    assert jamgrafproauth.signed_in(HOME) and not jamgrafproauth.signed_in(OTHER)
     assert vault == {f"kahala:{HOME}": "refresh-home"}
 
 
 def test_a_sign_in_completes_at_the_realm_it_began_at(http, monkeypatch,
                                                       _no_real_keychain):
-    monkeypatch.setattr(kahalaauth.secretstore, "available", lambda: True)
+    monkeypatch.setattr(jamgrafproauth.secretstore, "available", lambda: True)
     hosts = []
 
     def handler(request):
@@ -195,16 +195,16 @@ def test_a_sign_in_completes_at_the_realm_it_began_at(http, monkeypatch,
         return httpx.Response(200, json={"access_token": "a", "refresh_token": "r",
                                          "expires_in": 60})
     http(handler)
-    url, state = kahalaauth.begin(iss=OTHER)
+    url, state = jamgrafproauth.begin(iss=OTHER)
     assert url.startswith("https://kc.elsewhere.example/auth?")
-    assert kahalaauth.complete("code", state)["ok"]
+    assert jamgrafproauth.complete("code", state)["ok"]
     assert set(hosts) == {"kc.elsewhere.example"}, "part of the sign-in went to another realm"
     assert _no_real_keychain == {f"kahala:{OTHER}": "r"}
 
 
 def test_retired_default_names_never_feed_another_realm(_no_real_keychain):
-    _no_real_keychain[f"kahala:{kahalaauth.RETIRED_DEFAULT_ISSUERS[0]}"] = "old"
-    assert not kahalaauth.signed_in(OTHER)
+    _no_real_keychain[f"kahala:{jamgrafproauth.RETIRED_DEFAULT_ISSUERS[0]}"] = "old"
+    assert not jamgrafproauth.signed_in(OTHER)
 
 
 # --- the routes ---------------------------------------------------------------
@@ -216,7 +216,7 @@ def _client():
 
 def test_the_sign_in_button_starts_the_wikis_own_sign_in(wiki, monkeypatch):
     began = []
-    monkeypatch.setattr(kahalaauth, "begin", lambda next_url="", external=False,
+    monkeypatch.setattr(jamgrafproauth, "begin", lambda next_url="", external=False,
                         iss=None: began.append(iss) or ("https://kc/auth", "s"))
     wikis.set_link("main", ELSEWHERE, "notes", issuer=OTHER)
     with _client() as c:
@@ -242,7 +242,7 @@ def test_signing_out_of_one_wiki_leaves_the_other_sign_in(wiki, _no_real_keychai
 
 
 def test_the_pane_says_whose_sign_in_this_is(wiki, monkeypatch):
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: True)
     wikis.set_link("main", ELSEWHERE, "notes", issuer=OTHER)
     with _client() as c:
         body = c.get("/kahala?wiki=main").text
@@ -267,7 +267,7 @@ def test_a_sign_in_link_cannot_aim_this_app_at_an_address(wiki, http, monkeypatc
     """GET has no same-origin check: a page could link here with any ``base``.
     An address this install hasn't used is never contacted from this route."""
     _discovery(monkeypatch)
-    monkeypatch.setattr(kahalaauth.secretstore, "available", lambda: True)
+    monkeypatch.setattr(jamgrafproauth.secretstore, "available", lambda: True)
 
     def handler(request):
         if request.url.path.endswith("/.well-known/openid-configuration"):
@@ -301,7 +301,7 @@ def test_a_sign_in_link_cannot_aim_this_app_at_an_address(wiki, http, monkeypatc
 def test_a_server_cannot_aim_this_app_somewhere_else(http, monkeypatch, named):
     _discovery(monkeypatch)
     http(lambda r: _metadata(ELSEWHERE, named))
-    assert kahalaauth.advertised_issuer(ELSEWHERE) == ""
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE) == ""
 
 
 def test_a_realm_cannot_send_the_code_to_another_host(http, monkeypatch):
@@ -309,7 +309,7 @@ def test_a_realm_cannot_send_the_code_to_another_host(http, monkeypatch):
         "authorization_endpoint": "https://kc.elsewhere.example/auth",
         "token_endpoint": "https://10.0.0.5/token"}))
     with pytest.raises(ValueError, match="another host"):
-        kahalaauth._discover(OTHER)
+        jamgrafproauth._discover(OTHER)
 
 
 def test_metadata_for_another_deployment_on_the_same_host_is_not_this_ones(
@@ -318,11 +318,11 @@ def test_metadata_for_another_deployment_on_the_same_host_is_not_this_ones(
     here = "https://shared.example/team-a"
     http(lambda r: _metadata(here, "https://kc.shared.example/realms/b",
                              resource="https://shared.example/team-b/api/mcp"))
-    assert kahalaauth.advertised_issuer(here) == ""
-    kahalaauth.forget()
+    assert jamgrafproauth.advertised_issuer(here) == ""
+    jamgrafproauth.forget()
     http(lambda r: _metadata(here, "https://kc.shared.example/realms/a",
                              resource="https://shared.example/team-a/api/mcp"))
-    assert kahalaauth.advertised_issuer(here) == "https://kc.shared.example/realms/a"
+    assert jamgrafproauth.advertised_issuer(here) == "https://kc.shared.example/realms/a"
 
 
 def test_a_server_that_did_not_answer_is_asked_again(http, monkeypatch):
@@ -335,21 +335,21 @@ def test_a_server_that_did_not_answer_is_asked_again(http, monkeypatch):
             raise httpx.ConnectError("tunnel")
         return _metadata(ELSEWHERE, OTHER)
     http(handler)
-    assert kahalaauth.advertised_issuer(ELSEWHERE) == ""
-    assert kahalaauth.advertised_issuer(ELSEWHERE) == OTHER
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE) == ""
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE) == OTHER
 
 
 def test_a_server_that_moved_realm_is_noticed(http, monkeypatch):
     _discovery(monkeypatch)
     now = [1000.0]
-    monkeypatch.setattr(kahalaauth.time, "time", lambda: now[0])
+    monkeypatch.setattr(jamgrafproauth.time, "time", lambda: now[0])
     answer = [OTHER]
     http(lambda r: _metadata(ELSEWHERE, answer[0]))
-    assert kahalaauth.advertised_issuer(ELSEWHERE) == OTHER
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE) == OTHER
     answer[0] = "https://id.elsewhere.example/realms/new"
-    assert kahalaauth.advertised_issuer(ELSEWHERE) == OTHER          # still fresh
-    now[0] += kahalaauth._ADVERTISED_HIT_TTL + 1
-    assert kahalaauth.advertised_issuer(ELSEWHERE) == answer[0]
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE) == OTHER          # still fresh
+    now[0] += jamgrafproauth._ADVERTISED_HIT_TTL + 1
+    assert jamgrafproauth.advertised_issuer(ELSEWHERE) == answer[0]
 
 
 def test_relinking_records_the_realm_it_used(wiki, http, monkeypatch):
@@ -362,7 +362,7 @@ def test_relinking_records_the_realm_it_used(wiki, http, monkeypatch):
             return _metadata(ELSEWHERE, "https://id.elsewhere.example/realms/new")
         return httpx.Response(200, json={})
     http(handler)
-    assert kahala.link("main", ELSEWHERE, "notes")["ok"]
+    assert jamgrafpro.link("main", ELSEWHERE, "notes")["ok"]
     assert asked == [OTHER]
     assert wikis.get_link("main")["issuer"] == OTHER, \
         "the link records a realm other than the one it was made with"
@@ -373,18 +373,18 @@ def test_a_realm_learned_from_another_link_outlives_it(wiki, http, monkeypatch):
     http(lambda r: httpx.Response(200, json={}))
     other = wikis.create_wiki("Second")
     wikis.set_link(other, ELSEWHERE, "theirs", issuer=OTHER)
-    assert kahala.link("main", ELSEWHERE, "notes")["ok"]
+    assert jamgrafpro.link("main", ELSEWHERE, "notes")["ok"]
     wikis.clear_link(other)
-    assert kahala.issuer_for(ELSEWHERE, wikis.get_link("main")) == OTHER
+    assert jamgrafpro.issuer_for(ELSEWHERE, wikis.get_link("main")) == OTHER
 
 
 def test_sync_readiness_is_judged_by_the_realms_links_use(wiki, monkeypatch):
     from jamgraf import capabilities
-    monkeypatch.setattr(kahalaauth.secretstore, "available", lambda: True)
-    monkeypatch.setattr(kahalaauth, "can_sign_in", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(jamgrafproauth.secretstore, "available", lambda: True)
+    monkeypatch.setattr(jamgrafproauth, "can_sign_in", lambda *a, **k: (True, ""))
     wikis.set_link("main", ELSEWHERE, "notes", issuer=OTHER)
     held = set()
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda iss=None: (iss or HOME) in held)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda iss=None: (iss or HOME) in held)
     held.add(OTHER)
     assert capabilities._kahala_sync()["state"] == capabilities.OK
     held.clear(); held.add(HOME)
@@ -394,7 +394,7 @@ def test_sync_readiness_is_judged_by_the_realms_links_use(wiki, monkeypatch):
 
 def _rotating_realm(monkeypatch, store, posted, gate=None):
     """A realm that rotates the refresh token and rejects a spent one."""
-    monkeypatch.setattr(kahalaauth, "_discover", lambda iss=None: {})
+    monkeypatch.setattr(jamgrafproauth, "_discover", lambda iss=None: {})
     spent = set()
 
     def post(form, meta):
@@ -402,11 +402,11 @@ def _rotating_realm(monkeypatch, store, posted, gate=None):
         if gate:
             gate.wait(5)
         if form["refresh_token"] in spent:
-            raise kahalaauth.GrantRejected("Token is not active")
+            raise jamgrafproauth.GrantRejected("Token is not active")
         spent.add(form["refresh_token"])
         return {"access_token": "a-" + form["refresh_token"],
                 "refresh_token": form["refresh_token"] + "+", "expires_in": 300}
-    monkeypatch.setattr(kahalaauth, "_post_token", post)
+    monkeypatch.setattr(jamgrafproauth, "_post_token", post)
 
 
 def test_two_refreshes_at_once_do_not_sign_out(monkeypatch, _no_real_keychain):
@@ -417,7 +417,7 @@ def test_two_refreshes_at_once_do_not_sign_out(monkeypatch, _no_real_keychain):
     gate = threading.Event()
     _rotating_realm(monkeypatch, store, posted, gate)
     got = []
-    threads = [threading.Thread(target=lambda: got.append(kahalaauth.access_token()))
+    threads = [threading.Thread(target=lambda: got.append(jamgrafproauth.access_token()))
                for _ in range(2)]
     for t in threads:
         t.start()
@@ -436,15 +436,15 @@ def test_a_sign_out_during_a_refresh_stays_signed_out(monkeypatch, _no_real_keyc
     posted = []
     gate = threading.Event()
     _rotating_realm(monkeypatch, store, posted, gate)
-    t = threading.Thread(target=kahalaauth.access_token)
+    t = threading.Thread(target=jamgrafproauth.access_token)
     t.start()
     while not posted:
         pass
-    out = threading.Thread(target=kahalaauth.sign_out)
+    out = threading.Thread(target=jamgrafproauth.sign_out)
     out.start()
     out.join(0.3)                     # give it every chance to go first
     gate.set()
     t.join(10)
     out.join(10)
     assert f"kahala:{HOME}" not in store, "the refresh wrote the sign-in back"
-    assert not kahalaauth.signed_in()
+    assert not jamgrafproauth.signed_in()

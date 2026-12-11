@@ -50,7 +50,7 @@ fastmcp>=3.4.7
 # The Y.Doc is Jamgraf's canonical persisted page state (see jamgraf/ydoc.py),
 # not just a live editing buffer. The upper cap keeps us on the same 0.1x Yjs v1
 # update-format line as the vendored wiki-interchange lib (below), so snapshots
-# and changelogs stay mergeable across the Kahala <-> Jamgraf round-trip.
+# and changelogs stay mergeable across the Jamgraf Pro <-> Jamgraf round-trip.
 pycrdt>=0.14.4,<0.15         # Yjs/Yrs bindings — the shared document engine
 pycrdt-websocket>=0.16.4   # y-websocket-compatible server for browser sync
 

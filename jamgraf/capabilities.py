@@ -577,7 +577,7 @@ def _public_link() -> dict:
 
 
 def _kahala_sync() -> dict:
-    """Syncing with a Kahala server (issue #58).
+    """Syncing with a Jamgraf Pro server (issue #58).
 
     Three states, and the difference matters: **no secure store** is a property
     of the build and there is nothing to press; **not signed in** is one click
@@ -585,7 +585,7 @@ def _kahala_sync() -> dict:
     deliberately not a failure -- most wikis are local on purpose, so a wiki with
     no link is working as intended, not degraded.
     """
-    from . import kahala, kahalaauth, secretstore, wikis
+    from . import jamgrafpro, jamgrafproauth, secretstore, wikis
 
     powers = "Pushing a wiki up to Jamgraf Pro and pulling one back down."
     where = {"label": "Jamgraf Pro", "href": "/kahala"}
@@ -606,17 +606,17 @@ def _kahala_sync() -> dict:
     # when nothing is linked.
     links = [lk for lk in (wikis.get_link(w["slug"]) for w in wikis.list_wikis())
              if lk]
-    realms = sorted({kahala.issuer_for(lk["base_url"], lk) for lk in links}
-                    or {kahalaauth.issuer()})
+    realms = sorted({jamgrafpro.issuer_for(lk["base_url"], lk) for lk in links}
+                    or {jamgrafproauth.issuer()})
     for iss in realms:
-        can, why = kahalaauth.can_sign_in(iss)
+        can, why = jamgrafproauth.can_sign_in(iss)
         if not can:
             return _cap("kahala", "Jamgraf Pro sync", powers, UNAVAILABLE, why,
                         where=where, optional=True)
 
-    missing = [iss for iss in realms if not kahalaauth.signed_in(iss)]
+    missing = [iss for iss in realms if not jamgrafproauth.signed_in(iss)]
     if missing:
-        whom = ("Jamgraf Pro" if missing == [kahalaauth.issuer()] else
+        whom = ("Jamgraf Pro" if missing == [jamgrafproauth.issuer()] else
                 "the sign-in " + ", ".join(missing))
         return _cap("kahala", "Jamgraf Pro sync", powers, DEGRADED,
                     f"Not signed in to {whom}, so push and pull will refuse"

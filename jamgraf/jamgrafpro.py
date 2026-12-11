@@ -1,12 +1,12 @@
-"""Linking a local wiki to a Kahala one: clone it down, push it up, pull it back.
+"""Linking a local wiki to a Jamgraf Pro one: clone it down, push it up, pull it back.
 
-Kahala is the multi-tenant server half of the same wiki (good-place
+Jamgraf Pro is the multi-tenant server half of the same wiki (good-place
 ``services/jamgraf-pro``, formerly ``services/kahala``). People know it as
-**Jamgraf Pro**, and every string this module returns says so; "Kahala" in the
+**Jamgraf Pro**, and every string this module returns says so; "Jamgraf Pro" in the
 code is the code name, kept because routes, tool names and registry keys are
 addresses other things hold. Both ends speak the shared, version-gated
 ``wiki-interchange`` format -- Jamgraf through its vendored copy -- so this
-module is only the **wire**: it moves a whole-wiki bundle over Kahala's
+module is only the **wire**: it moves a whole-wiki bundle over Jamgraf Pro's
 ``/api/interchange/*`` routes and hands it to :mod:`store`, which is where every
 write already goes.
 
@@ -14,15 +14,15 @@ What travels, and what deliberately does not
 --------------------------------------------
 The bundle is **content only** (CLAUDE.md rule 7). Pages as canonical Y.Docs,
 hierarchy by slug, order, elements, templates, images. Never ``tenant_id`` or
-``wiki_id``: Kahala re-attaches those from the caller's own server-side scope,
+``wiki_id``: Jamgraf Pro re-attaches those from the caller's own server-side scope,
 and the format's own guard refuses a payload carrying them. Embeddings are never
 shipped either -- they are derived, and they are regenerated locally on import.
 
 Three facts worth being blunt about
 -----------------------------------
-1. **Push and pull both merge; neither deletes.** Kahala's importer merges by
+1. **Push and pull both merge; neither deletes.** Jamgraf Pro's importer merges by
    slug and removes nothing, and so does ours. A page you deleted locally will
-   still be on Kahala after a push, and will come back on the next pull. That is
+   still be on Jamgraf Pro after a push, and will come back on the next pull. That is
    the honest behaviour of a snapshot round-trip and the UI says so in those
    words -- calling it "upload" or "sync" would set up exactly the surprise
    issue #58 warned about.
@@ -34,7 +34,7 @@ Three facts worth being blunt about
    hands the token to whatever host the response names. All of these clients set
    ``follow_redirects=False`` and treat a 3xx as a refusal to be reported.
 
-Reachability is never assumed. An unreachable Kahala, an expired sign-in, and a
+Reachability is never assumed. An unreachable Jamgraf Pro, an expired sign-in, and a
 wiki the account cannot see are all normal states that report themselves and
 change nothing locally.
 """
@@ -48,7 +48,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
-from . import appconfig, db, kahalaauth, kahalaworkspace, secretstore, store, wikis
+from . import appconfig, db, jamgrafproauth, jamgrafproworkspace, secretstore, store, wikis
 from .vendor import wiki_interchange as wi
 
 # A real wiki is ~215 pages / ~57MB, so reads and writes get room while the
@@ -91,7 +91,7 @@ def default_base_url() -> str:
 # A link names its own Jamgraf Pro, so it has to be able to name that server's
 # sign-in too -- otherwise "choose where to upload" comes with "but only as the
 # one identity this install has". The Keychain account was always keyed by
-# issuer (`kahalaauth._account`), so several sign-ins already coexist; what was
+# issuer (`jamgrafproauth._account`), so several sign-ins already coexist; what was
 # missing is a way to say which one a request needs. Precedence, most specific
 # first: what the person configured for that address, what a link to it
 # recorded, what the server advertises, then the install-wide default -- which
@@ -111,7 +111,7 @@ def issuer_for(base_url: str, lk: dict | None = None,
                discover: bool = False) -> str:
     """The sign-in server a request to ``base_url`` needs a token from.
 
-    ``discover`` lets this ask the server (`kahalaauth.advertised_issuer`); it
+    ``discover`` lets this ask the server (`jamgrafproauth.advertised_issuer`); it
     is set only on paths that are about to go to the network anyway, so the
     pane can call this freely.
     """
@@ -133,10 +133,10 @@ def _resolve_issuer(base_url: str, lk: dict | None = None,
                 and canonical_base(other.get("base_url", "")) == base):
             return other["issuer"].rstrip("/"), "link"
     if base:
-        found = kahalaauth.advertised_issuer(base, cached_only=not discover)
+        found = jamgrafproauth.advertised_issuer(base, cached_only=not discover)
         if found:
             return found, "advertised"
-    return kahalaauth.issuer(), "default"
+    return jamgrafproauth.issuer(), "default"
 
 
 def signin_issuer(slug: str, base_url: str = "") -> str:
@@ -198,7 +198,7 @@ def canonical_base(base_url: str) -> str:
 
 # --- the link ----------------------------------------------------------------
 
-# A wiki's name on Kahala is **one path segment** of the interchange URL. These
+# A wiki's name on Jamgraf Pro is **one path segment** of the interchange URL. These
 # characters would make it more than that: `/` and `\` add segments, `?` and `#`
 # end the path and start a query or fragment, and `%` would be read as the start
 # of an escape. `..` is the same problem spelled differently.
@@ -212,7 +212,7 @@ _BAD_IN_REMOTE = ("/", "\\", "?", "#", "%")
 
 
 def _bad_remote(remote: str) -> str:
-    """Why ``remote`` can't name a wiki on Kahala, or "" when it can."""
+    """Why ``remote`` can't name a wiki on Jamgraf Pro, or "" when it can."""
     if remote in (".", ".."):
         return f"“{remote}” isn't the name of a wiki on Jamgraf Pro."
     for ch in _BAD_IN_REMOTE:
@@ -221,7 +221,7 @@ def _bad_remote(remote: str) -> str:
                     "as it appears there, with nothing around it.")
     if any(ch < " " or ch == "\x7f" for ch in remote):
         return "That wiki name contains a character that can't be sent."
-    # Kahala addresses a wiki by its SLUG, not its display name, and its Wikis
+    # Jamgraf Pro addresses a wiki by its SLUG, not its display name, and its Wikis
     # page shows both ("StartupOS /startupos") -- so the name is the one that
     # catches the eye and the slug is the one the wire needs. Linking to the
     # display name produces a 404 that reads like a permissions problem, hours
@@ -266,8 +266,8 @@ def link(slug: str, base_url: str, remote: str, create: bool = False,
     before = wikis.get_link(slug)       # a slower link must not undo a newer one
     resolved = _resolve_issuer(base_url, discover=True)
     iss = resolved[0]
-    workspace, wrong = kahalaworkspace.choose(
-        workspace, kahalaworkspace.from_token(kahalaauth.access_token(iss)))
+    workspace, wrong = jamgrafproworkspace.choose(
+        workspace, jamgrafproworkspace.from_token(jamgrafproauth.access_token(iss)))
     if wrong:
         return _err(wrong)
     old = _canonical(before) or {}
@@ -311,13 +311,13 @@ def suggested_link(slug: str) -> dict:
 
     ``remote`` defaults to this wiki's **own slug**, because that is nearly
     always what it is called on the other side, and because the field wants a
-    slug rather than a display name -- Kahala derives its slug from the name you
+    slug rather than a display name -- Jamgraf Pro derives its slug from the name you
     type into its form, so "StartupOS" and "startupos" are not interchangeable
-    there. Offering the local slug also matches what a create-on-Kahala call
+    there. Offering the local slug also matches what a create-on-Jamgraf Pro call
     would ask for.
 
     ``base_url`` comes from any wiki already linked on this machine: people have
-    one Kahala, not one per wiki, and re-typing it is the step where a typo turns
+    one Jamgraf Pro, not one per wiki, and re-typing it is the step where a typo turns
     into a 404 that reads like a permissions problem. With nothing linked yet it
     is the hosted Jamgraf Pro (#117) rather than an empty field with an
     ``example.com`` placeholder in it.
@@ -336,7 +336,7 @@ def status(slug: str) -> dict:
     # the server its link form will suggest. Never discovered here: this runs
     # on every render, and must not touch the network.
     iss = issuer_for(lk.get("base_url") or suggested_link(slug)["base_url"], lk)
-    can, why = kahalaauth.can_sign_in(iss)
+    can, why = jamgrafproauth.can_sign_in(iss)
     return {
         "wiki": slug,
         "linked": bool(lk),
@@ -361,7 +361,7 @@ def status(slug: str) -> dict:
         # it was written down. Either way not "never".
         "pull_started": lk.get("pull_started") or "",
         "push_started": lk.get("push_started") or "",
-        "signed_in": kahalaauth.signed_in(iss) if can else False,
+        "signed_in": jamgrafproauth.signed_in(iss) if can else False,
         "can_sign_in": can,
         "reason": why,
         "secure_store": secretstore.available(),
@@ -369,15 +369,15 @@ def status(slug: str) -> dict:
         # in "your Keychain", which on Windows names something they do not have
         # and hides the store that actually holds it.
         "store_name": secretstore.store_name(),
-        # WHICH Kahala the sign-in is for. "Signed in." on its own is a claim
-        # the reader cannot check, and there is more than one Kahala — so name
+        # WHICH Jamgraf Pro the sign-in is for. "Signed in." on its own is a claim
+        # the reader cannot check, and there is more than one Jamgraf Pro — so name
         # the realm, and let the pane say that one sign-in covers the install.
         "issuer": iss,
         # Whether that is the install-wide sign-in, or one this link's server
         # needs of its own -- the pane says which, since signing out of one
         # leaves the other alone.
-        "issuer_is_default": iss == kahalaauth.issuer(),
-        "default_issuer": kahalaauth.issuer(),
+        "issuer_is_default": iss == jamgrafproauth.issuer(),
+        "default_issuer": jamgrafproauth.issuer(),
         # The server's own Wikis page. Jamgraf can create a wiki there now
         # (`create_remote`, #114), but a server older than that route can't be
         # asked to, and this is where the person does it by hand instead.
@@ -407,7 +407,7 @@ def create_remote(slug: str) -> dict:
 
 def _sendable(base_url: str) -> bool:
     """https with a host, and a port that parses: somewhere a token may go."""
-    if not kahalaauth.secure_url(base_url):
+    if not jamgrafproauth.secure_url(base_url):
         return False
     try:
         urlsplit(base_url).port
@@ -471,13 +471,13 @@ def remote_wikis(base_url: str, confirmed: bool = False,
                           "before. Listing its wikis sends your sign-in "
                           "token there.")}
     iss = issuer_for(base_url, discover=True)
-    token = kahalaauth.access_token(iss)
+    token = jamgrafproauth.access_token(iss)
     if not token:
         return {**_err(_signed_out(iss)), "signed_out": True, "issuer": iss}
-    mine = kahalaworkspace.from_token(token)
+    mine = jamgrafproworkspace.from_token(token)
     workspace = (workspace or "").strip()
     if workspace:
-        workspace, wrong = kahalaworkspace.choose(workspace, mine)
+        workspace, wrong = jamgrafproworkspace.choose(workspace, mine)
         if wrong:
             return _err(wrong)
     lk = {"base_url": base_url, "remote": "", "workspace": workspace}
@@ -499,7 +499,7 @@ def remote_wikis(base_url: str, confirmed: bool = False,
     body = _json(resp)
     tenant = str(body.get("tenant") or "")
     if workspace:
-        wrong = kahalaworkspace.server_disagrees(workspace, tenant, base_url)
+        wrong = jamgrafproworkspace.server_disagrees(workspace, tenant, base_url)
         if wrong:
             return _err(wrong.replace("so nothing was sent", "so its wikis "
                                       "aren't listed"))
@@ -530,7 +530,7 @@ def remote_wikis(base_url: str, confirmed: bool = False,
 def _ensure_remote(base_url: str, remote: str, name: str = "",
                    workspace: str = "", iss: str | None = None) -> dict:
     iss = iss or issuer_for(base_url)
-    token = kahalaauth.access_token(iss)
+    token = jamgrafproauth.access_token(iss)
     if not token:
         return _err(_signed_out(iss))
     lk = {"base_url": base_url, "remote": remote, "workspace": workspace}
@@ -660,12 +660,12 @@ def _recorded(slug: str, action: str, out: dict,
 def _push(slug: str, full: bool = False) -> dict:
     """Send the local wiki up, merging into the linked remote wiki.
 
-    Incremental by default: ask Kahala what it holds, send only the bytes it
+    Incremental by default: ask Jamgraf Pro what it holds, send only the bytes it
     lacks. Falls back to the whole bundle when the far end is too old to carry
     definitions incrementally (see :func:`_speaks_v3`) or when ``full`` is set.
 
-    Nothing on Kahala is deleted: its importer merges by slug. A push needs
-    OWNER/ADMIN on that wiki there, which is Kahala's gate, not ours -- a 403
+    Nothing on Jamgraf Pro is deleted: its importer merges by slug. A push needs
+    OWNER/ADMIN on that wiki there, which is Jamgraf Pro's gate, not ours -- a 403
     comes back as exactly that.
     """
     ready = _ready(slug)
@@ -754,11 +754,11 @@ def clone(base_url: str, remote: str, name: str = "",
         return _err(wrong)
     resolved = _resolve_issuer(base_url, discover=True)
     iss = resolved[0]
-    token = kahalaauth.access_token(iss)
+    token = jamgrafproauth.access_token(iss)
     if not token:
         return _err(_signed_out(iss))
-    workspace, wrong = kahalaworkspace.choose(
-        workspace, kahalaworkspace.from_token(token))
+    workspace, wrong = jamgrafproworkspace.choose(
+        workspace, jamgrafproworkspace.from_token(token))
     if wrong:
         return _err(wrong)
 
@@ -826,7 +826,7 @@ def _push_incremental(slug: str, lk: dict, token: str) -> dict:
     except httpx.HTTPError as exc:
         return _err(_unreachable(lk["base_url"], exc))
     if their.status_code == 404:
-        # Only an ABSENT ROUTE means an older Kahala. A 404 that says "No such
+        # Only an ABSENT ROUTE means an older Jamgraf Pro. A 404 that says "No such
         # wiki" means the wiki isn't there, and falling back would push ~57MB
         # before failing for the reason we already had in our hands.
         if _reason(their).strip().lower() in ("not found", "not_found"):
@@ -977,7 +977,7 @@ def _bind(slug: str):
 
 
 def _wiki_url(lk: dict, path: str = "") -> str:
-    """Kahala's address for the linked wiki, with its name escaped as one segment.
+    """Jamgraf Pro's address for the linked wiki, with its name escaped as one segment.
 
     ``_bad_remote`` already refuses the characters that would matter, so this is
     the second of the two guards: a name that somehow reached the registry
@@ -999,7 +999,7 @@ def _client() -> httpx.Client:
 def _auth(token: str, lk: dict | None = None) -> dict:
     """The bearer token, and the workspace the link is in (#107) if it names one."""
     return {"Authorization": f"Bearer {token}",
-            **kahalaworkspace.header((lk or {}).get("workspace"))}
+            **jamgrafproworkspace.header((lk or {}).get("workspace"))}
 
 
 def _ready(slug: str) -> dict:
@@ -1012,7 +1012,7 @@ def _ready(slug: str) -> dict:
     # This link's own sign-in (#95): a token minted by another server's realm
     # is never sent here, and this one is never sent anywhere else.
     iss = issuer_for(lk["base_url"], lk)
-    token = kahalaauth.access_token(iss)
+    token = jamgrafproauth.access_token(iss)
     if not token:
         return _err(_signed_out(iss))
     wrong = _confirm_workspace(lk, token)
@@ -1028,11 +1028,11 @@ def _confirm_workspace(lk: dict, token: str) -> str:
     the one named, so a mismatch is invisible from the transfer itself -- it
     succeeds, into the wrong wiki. Ask first: ``GET /api/wikis`` echoes the
     workspace the server resolved. Skipped only when the token shows a single
-    workspace, which is all the server could resolve to; see `kahalaworkspace`.
+    workspace, which is all the server could resolve to; see `jamgrafproworkspace`.
     """
     wanted = lk.get("workspace", "")
-    ask, wrong = kahalaworkspace.before_transfer(
-        wanted, kahalaworkspace.from_token(token))
+    ask, wrong = jamgrafproworkspace.before_transfer(
+        wanted, jamgrafproworkspace.from_token(token))
     if wrong or not ask:
         return wrong
     base_url = lk["base_url"]
@@ -1048,15 +1048,15 @@ def _confirm_workspace(lk: dict, token: str) -> str:
     if resp.status_code != 200:
         bad = _refusal(resp, lk, "workspace check")
         return bad["error"] if bad else "Unexpected answer."
-    return kahalaworkspace.server_disagrees(
+    return jamgrafproworkspace.server_disagrees(
         wanted, str(_json(resp).get("tenant") or ""), base_url)
 
 
 def _signed_out(iss: str | None = None) -> str:
-    can, why = kahalaauth.can_sign_in(iss)
+    can, why = jamgrafproauth.can_sign_in(iss)
     if not can:
         return why
-    if iss and iss.rstrip("/") != kahalaauth.issuer():
+    if iss and iss.rstrip("/") != jamgrafproauth.issuer():
         # Name it: "you aren't signed in" reads as wrong to someone who is --
         # to a different server than the one this address uses.
         return (f"You aren't signed in to {iss}, the sign-in server this "
@@ -1094,7 +1094,7 @@ def _refusal(resp, lk: dict, action: str, streaming: bool = False,
         # Two different 404s wear the same clothes, and telling them apart is
         # the difference between "fix your link" and "that server is too old".
         # FastAPI answers an unmatched route with {"detail": "Not Found"};
-        # Kahala's own handler says "No such wiki". Guessing between them sent
+        # Jamgraf Pro's own handler says "No such wiki". Guessing between them sent
         # two separate investigations down the wrong road, so: report what the
         # server said, first, and interpret second.
         said = _reason(resp)

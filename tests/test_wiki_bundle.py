@@ -244,7 +244,7 @@ def test_the_payload_carries_no_server_only_field(two_wikis):
     """Content only: the bundle must not name a tenant, a wiki, or a permission.
 
     Jamgraf is the single-owner local side — it has no tenancy to leak — but the
-    payload it produces is what Kahala imports *up*, so a server-only field here
+    payload it produces is what Jamgraf Pro imports *up*, so a server-only field here
     is exactly the field an import could try to escalate with. The server
     re-attaches identity from its own context; the format never carries it.
     """
@@ -421,7 +421,7 @@ def test_a_bundle_file_opens_through_the_same_door_as_a_wiki_file(two_wikis, tmp
 def test_the_bundle_names_the_wiki_not_the_file(two_wikis, tmp_path):
     """The label is the source wiki's name; the filename is incidental.
 
-    Kahala's export lands as `<slug>-wiki-bundle.zip`, so deriving the display
+    Jamgraf Pro's export lands as `<slug>-wiki-bundle.zip`, so deriving the display
     name from the file would call the wiki "startupos-wiki-bundle".
     """
     src, _dst = two_wikis

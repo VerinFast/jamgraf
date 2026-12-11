@@ -28,7 +28,7 @@ archive shape: the zip that wraps a `wiki.db`. Handed a bundle, it looked for a
 Zip bundle has no wiki.db
 ```
 
-So Kahala could export a wiki that Jamgraf could read, and did not. The importer
+So Jamgraf Pro could export a wiki that Jamgraf could read, and did not. The importer
 existed, was tested, and was unreachable — and the error blamed the file. Nothing
 in the codebase was positioned to notice, because every test asked "does the
 round-trip work?" and none asked "can anyone get to it?"
@@ -59,7 +59,7 @@ different hat: the wiki-file branch reporting "not a Jamgraf wiki file" about a
 perfectly valid bundle, sending the reader off to check the wrong thing.
 
 **A bundle lands through the repository.** `_import_bundle` registers an empty
-wiki and calls `store.import_wiki_bundle` — the same call Kahala's pull makes
+wiki and calls `store.import_wiki_bundle` — the same call Jamgraf Pro's pull makes
 (rule 7) — so pages are rendered, versioned and re-embedded locally as they
 arrive. It deliberately does *not* end in `_reindex_import`: the embeddings were
 regenerated page by page on the way in, so there is no imported index to

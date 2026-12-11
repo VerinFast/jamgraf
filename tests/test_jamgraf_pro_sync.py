@@ -1,4 +1,4 @@
-"""Kahala sync (issue #58): the credential, the wire, and the refusals.
+"""Jamgraf Pro sync (issue #58): the credential, the wire, and the refusals.
 
 This is an **auth + outbound network** path, so most of what is worth testing
 here is what it refuses to do. Two properties are load-bearing enough that the
@@ -10,11 +10,11 @@ tests are written to fail if someone "simplifies" them away:
 * the refresh token never lands in a wiki file or in ``app_config.json``, only
   in the Keychain -- because the wiki file *is* what "Save wiki" exports.
 
-The HTTP fake replaces only the **transport**, never ``kahala._client`` itself.
+The HTTP fake replaces only the **transport**, never ``jamgrafpro._client`` itself.
 That is deliberate: patching the client would also replace the arguments the
 client is constructed with, and ``follow_redirects=False`` is one of those
 arguments. Faking a layer lower means the redirect test exercises the real
-setting -- flip it to True in ``kahala._client`` and this file goes red.
+setting -- flip it to True in ``jamgrafpro._client`` and this file goes red.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import zipfile
 import httpx
 import pytest
 
-from jamgraf import (config, db, kahala, kahalaauth, secretstore, store,
+from jamgraf import (config, db, jamgrafpro, jamgrafproauth, secretstore, store,
                      wikis)
 from jamgraf.vendor import wiki_interchange as wi
 
@@ -43,9 +43,9 @@ def _no_real_keychain(monkeypatch):
     monkeypatch.setattr(secretstore, "get_secret", lambda a: vault.get(a))
     monkeypatch.setattr(secretstore, "delete_secret",
                         lambda a: vault.pop(a, None) is not None)
-    kahalaauth.forget()
+    jamgrafproauth.forget()
     yield vault
-    kahalaauth.forget()
+    jamgrafproauth.forget()
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +65,7 @@ def _no_network_by_default(monkeypatch):
     # tests that count or inspect requests are about something else, so it
     # answers "nothing advertised" -- the pre-#95 behaviour -- unless a test
     # restores the real one (tests/test_per_link_issuer.py does).
-    monkeypatch.setattr(kahalaauth, "advertised_issuer",
+    monkeypatch.setattr(jamgrafproauth, "advertised_issuer",
                         lambda base, cached_only=False: "")
     return real
 
@@ -91,7 +91,7 @@ def http(monkeypatch, _no_network_by_default):
 
 
 def _signed_in(monkeypatch):
-    monkeypatch.setattr(kahalaauth, "access_token", lambda *a, **k: "test-access-token")
+    monkeypatch.setattr(jamgrafproauth, "access_token", lambda *a, **k: "test-access-token")
 
 
 def _bundle_of(slug: str) -> bytes:
@@ -109,7 +109,7 @@ def _bundle_of(slug: str) -> bytes:
 def test_the_refresh_token_never_lands_in_a_wiki_or_in_app_config(
         wiki, http, monkeypatch, tmp_path):
     """The wiki file IS the export, so a token in it is a token you hand out."""
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
@@ -121,9 +121,9 @@ def test_the_refresh_token_never_lands_in_a_wiki_or_in_app_config(
                                          "expires_in": 300})
     http(handler)
 
-    url, state = kahalaauth.begin()
+    url, state = jamgrafproauth.begin()
     assert "code_challenge_method=S256" in url
-    assert kahalaauth.complete("the-code", state)["ok"]
+    assert jamgrafproauth.complete("the-code", state)["ok"]
 
     # Check the settings table through SQL, not by reading the .db file: in WAL
     # mode a just-written row still lives in the -wal sidecar, so a raw byte
@@ -150,7 +150,7 @@ def test_the_refresh_token_never_lands_in_a_wiki_or_in_app_config(
 
 def test_no_secure_store_means_no_sign_in_rather_than_a_file(monkeypatch):
     monkeypatch.setattr(secretstore, "available", lambda: False)
-    ok, why = kahalaauth.can_sign_in()
+    ok, why = jamgrafproauth.can_sign_in()
     assert not ok
     # Names the store this machine would have used, whichever that is, and does
     # not offer a file. Asserting the word "Keychain" made this a macOS test
@@ -158,7 +158,7 @@ def test_no_secure_store_means_no_sign_in_rather_than_a_file(monkeypatch):
     assert secretstore.store_name().split()[-1] in why
     assert "file" not in why.lower() or "no secure place" in why
     with pytest.raises(ValueError):
-        kahalaauth.begin()
+        jamgrafproauth.begin()
 
 
 def test_a_failed_write_on_rotation_signs_out_instead_of_keeping_a_dead_token(
@@ -171,9 +171,9 @@ def test_a_failed_write_on_rotation_signs_out_instead_of_keeping_a_dead_token(
     stored credential goes and the state reported is the true one.
     """
     vault = _no_real_keychain
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
-    vault[kahalaauth._account()] = "spent-refresh-token"
-    assert kahalaauth.signed_in(), "the test did not manage to seed a sign-in"
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
+    vault[jamgrafproauth._account()] = "spent-refresh-token"
+    assert jamgrafproauth.signed_in(), "the test did not manage to seed a sign-in"
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
@@ -186,9 +186,9 @@ def test_a_failed_write_on_rotation_signs_out_instead_of_keeping_a_dead_token(
     http(handler)
     monkeypatch.setattr(secretstore, "set_secret", lambda a, s: False)
 
-    assert kahalaauth.access_token() is None, \
+    assert jamgrafproauth.access_token() is None, \
         "a token was handed out while the rotated refresh token was lost"
-    assert not kahalaauth.signed_in(), \
+    assert not jamgrafproauth.signed_in(), \
         "the Keychain still holds the spent refresh token, so the app reads " \
         "as signed in and every refresh from here on fails"
     assert "spent-refresh-token" not in vault.values()
@@ -204,9 +204,9 @@ def test_a_rejected_refresh_token_is_dropped_rather_than_kept(
     the one button nobody presses when they are being told they are signed in.
     """
     vault = _no_real_keychain
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
-    vault[kahalaauth._account()] = "expired-refresh-token"
-    assert kahalaauth.signed_in(), "the test did not manage to seed a sign-in"
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
+    vault[jamgrafproauth._account()] = "expired-refresh-token"
+    assert jamgrafproauth.signed_in(), "the test did not manage to seed a sign-in"
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
@@ -218,8 +218,8 @@ def test_a_rejected_refresh_token_is_dropped_rather_than_kept(
             "error_description": "Token is not active"})
     http(handler)
 
-    assert kahalaauth.access_token() is None
-    assert not kahalaauth.signed_in(), \
+    assert jamgrafproauth.access_token() is None
+    assert not jamgrafproauth.signed_in(), \
         "the rejected refresh token is still stored, so the app reads as " \
         "signed in and every push and pull from here on fails"
     assert "expired-refresh-token" not in vault.values()
@@ -234,29 +234,29 @@ def test_an_unreachable_sign_in_server_does_not_sign_you_out(
     laptop goes into a tunnel.
     """
     vault = _no_real_keychain
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
-    vault[kahalaauth._account()] = "good-refresh-token"
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
+    vault[jamgrafproauth._account()] = "good-refresh-token"
 
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("kahala is unreachable")
     http(handler)
 
-    assert kahalaauth.access_token() is None, "no token without the server"
-    assert kahalaauth.signed_in(), \
+    assert jamgrafproauth.access_token() is None, "no token without the server"
+    assert jamgrafproauth.signed_in(), \
         "a network failure signed the person out of a session they still have"
-    assert vault[kahalaauth._account()] == "good-refresh-token"
+    assert vault[jamgrafproauth._account()] == "good-refresh-token"
 
 
 def test_a_server_error_does_not_sign_you_out(
         wiki, http, monkeypatch, _no_real_keychain):
-    """A 5xx is Kahala's problem, not the credential's.
+    """A 5xx is Jamgraf Pro's problem, not the credential's.
 
     Keycloak answers 400 for a dead grant *and* for a request we built wrong,
     so the status alone cannot decide this -- the machine-readable `error` can.
     """
     vault = _no_real_keychain
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
-    vault[kahalaauth._account()] = "good-refresh-token"
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
+    vault[jamgrafproauth._account()] = "good-refresh-token"
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
@@ -266,8 +266,8 @@ def test_a_server_error_does_not_sign_you_out(
         return httpx.Response(503, text="upstream is having a day")
     http(handler)
 
-    assert kahalaauth.access_token() is None
-    assert kahalaauth.signed_in(), "a 5xx threw away a working refresh token"
+    assert jamgrafproauth.access_token() is None
+    assert jamgrafproauth.signed_in(), "a 5xx threw away a working refresh token"
 
 
 def test_a_non_object_error_body_still_reports_as_a_refusal(
@@ -285,7 +285,7 @@ def test_a_non_object_error_body_still_reports_as_a_refusal(
     `access_token` catches everything and returns None either way: the sign-in
     flow is where the difference is something a person reads.
     """
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
@@ -295,8 +295,8 @@ def test_a_non_object_error_body_still_reports_as_a_refusal(
         return httpx.Response(400, json=["invalid_grant"])
     http(handler)
 
-    _url, state = kahalaauth.begin()
-    out = kahalaauth.complete("the-code", state)
+    _url, state = jamgrafproauth.begin()
+    out = jamgrafproauth.complete("the-code", state)
 
     assert not out["ok"]
     assert "400" in out["error"], \
@@ -314,8 +314,8 @@ def test_a_malformed_request_does_not_delete_the_credential(
     wrong, which is a bug they cannot see and did not cause.
     """
     vault = _no_real_keychain
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
-    vault[kahalaauth._account()] = "good-refresh-token"
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
+    vault[jamgrafproauth._account()] = "good-refresh-token"
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
@@ -327,26 +327,26 @@ def test_a_malformed_request_does_not_delete_the_credential(
             "error_description": "Missing form parameter: grant_type"})
     http(handler)
 
-    assert kahalaauth.access_token() is None
-    assert kahalaauth.signed_in(), \
+    assert jamgrafproauth.access_token() is None
+    assert jamgrafproauth.signed_in(), \
         "a request we built wrong cost the person their sign-in"
 
 
 def test_a_sign_in_state_is_single_use(wiki, http, monkeypatch):
     """A replayed callback must not complete a second sign-in."""
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
     http(lambda r: httpx.Response(200, json={
         "authorization_endpoint": "https://kc.example/auth",
         "token_endpoint": "https://kc.example/token",
         "access_token": "at", "refresh_token": "rt", "expires_in": 300}))
-    _url, state = kahalaauth.begin()
-    assert kahalaauth.complete("code", state)["ok"]
-    again = kahalaauth.complete("code", state)
+    _url, state = jamgrafproauth.begin()
+    assert jamgrafproauth.complete("code", state)["ok"]
+    again = jamgrafproauth.complete("code", state)
     assert not again["ok"] and "already used" in again["error"]
 
 
 def test_an_unknown_state_is_refused(wiki):
-    out = kahalaauth.complete("code", "never-minted-this")
+    out = jamgrafproauth.complete("code", "never-minted-this")
     assert not out["ok"]
 
 
@@ -358,7 +358,7 @@ def test_a_redirect_is_reported_not_followed(wiki, http, monkeypatch):
 
     Constructing the client with ``follow_redirects=True`` makes this pass a
     302 through to ``evil.example`` with the bearer token attached, so this test
-    is what pins that argument in ``kahala._client``.
+    is what pins that argument in ``jamgrafpro._client``.
     """
     _signed_in(monkeypatch)
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
@@ -370,7 +370,7 @@ def test_a_redirect_is_reported_not_followed(wiki, http, monkeypatch):
         return httpx.Response(200, content=b"should never get here")
 
     seen = http(handler)
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
 
     assert not out["ok"]
     assert "redirect" in out["error"].lower()
@@ -380,23 +380,23 @@ def test_a_redirect_is_reported_not_followed(wiki, http, monkeypatch):
 
 
 def test_an_http_address_is_refused_before_any_request(wiki):
-    out = kahala.link("main", "http://kahala.example", "remote-wiki")
+    out = jamgrafpro.link("main", "http://kahala.example", "remote-wiki")
     assert not out["ok"] and "https" in out["error"]
     assert wikis.get_link("main") is None
 
 
 def test_loopback_http_is_allowed_for_local_development():
-    assert kahalaauth.secure_url("http://127.0.0.1:8787")
-    assert kahalaauth.secure_url("https://kahala.example")
-    assert not kahalaauth.secure_url("http://kahala.example")
-    assert not kahalaauth.secure_url("ftp://kahala.example")
+    assert jamgrafproauth.secure_url("http://127.0.0.1:8787")
+    assert jamgrafproauth.secure_url("https://kahala.example")
+    assert not jamgrafproauth.secure_url("http://kahala.example")
+    assert not jamgrafproauth.secure_url("ftp://kahala.example")
 
 
 def test_every_request_carries_the_bearer_token(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     seen = http(lambda r: httpx.Response(500, json={"detail": "nope"}))
-    kahala.push("main")
+    jamgrafpro.push("main")
     assert seen and all(
         r.headers.get("authorization") == "Bearer test-access-token"
         for r in seen)
@@ -407,31 +407,31 @@ def test_every_request_carries_the_bearer_token(wiki, http, monkeypatch):
 
 def test_the_link_lives_in_the_registry_not_in_the_wiki(wiki):
     """Otherwise it travels to whoever you share the wiki with."""
-    assert kahala.link("main", "https://kahala.example", "remote-wiki")["ok"]
+    assert jamgrafpro.link("main", "https://kahala.example", "remote-wiki")["ok"]
 
     reg = json.loads((config.DATA_DIR / "wikis.json").read_text(encoding="utf-8"))
     entry = [w for w in reg["wikis"] if w["slug"] == "main"][0]
     assert entry["kahala"]["remote"] == "remote-wiki"
 
     assert b"kahala.example" not in wikis.db_path("main").read_bytes(), \
-        "the Kahala address was written into the wiki file, so it would " \
+        "the Jamgraf Pro address was written into the wiki file, so it would " \
         "travel with an exported wiki and point someone else's copy at it"
 
 
 def test_unlink_forgets_only_the_link(wiki):
-    kahala.link("main", "https://kahala.example", "remote-wiki")
+    jamgrafpro.link("main", "https://kahala.example", "remote-wiki")
     store.create_page("Kept", "still here")
-    kahala.unlink("main")
+    jamgrafpro.unlink("main")
     assert wikis.get_link("main") is None
     assert store.get_page("kept") is not None
 
 
 def test_status_reports_without_touching_the_network(wiki, monkeypatch):
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: False)
-    out = kahala.status("main")
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: False)
+    out = jamgrafpro.status("main")
     assert out["linked"] is False and out["signed_in"] is False
-    kahala.link("main", "https://kahala.example", "remote-wiki")
-    assert kahala.status("main")["remote"] == "remote-wiki"
+    jamgrafpro.link("main", "https://kahala.example", "remote-wiki")
+    assert jamgrafpro.status("main")["remote"] == "remote-wiki"
 
 
 @pytest.mark.parametrize("remote", ["team/secret", "wiki?x=1", "wiki#frag",
@@ -444,11 +444,11 @@ def test_a_remote_name_that_isnt_one_segment_is_refused_and_not_recorded(
     security one -- but the typo lands in a URL that carries a bearer token, so
     it has to be refused where it is entered instead of being sent.
     """
-    out = kahala.link("main", "https://kahala.example", remote)
+    out = jamgrafpro.link("main", "https://kahala.example", remote)
     assert not out["ok"], f"“{remote}” was accepted as a wiki name"
     assert wikis.get_link("main") is None, \
         "a link was recorded for a name that cannot be requested"
-    assert not kahala.clone("https://kahala.example", remote)["ok"]
+    assert not jamgrafpro.clone("https://kahala.example", remote)["ok"]
 
 
 def test_a_stored_remote_name_cannot_change_which_route_is_asked_for(
@@ -465,7 +465,7 @@ def test_a_stored_remote_name_cannot_change_which_route_is_asked_for(
     wikis.set_link("main", "https://kahala.example", "../../admin/wikis")
     seen = http(lambda r: httpx.Response(200, json={"pages": 0}))
 
-    kahala.push("main", full=True)
+    jamgrafpro.push("main", full=True)
 
     assert seen, "nothing was requested at all"
     for request in seen:
@@ -495,7 +495,7 @@ def test_push_sends_a_real_bundle_to_the_snapshot_route(wiki, http, monkeypatch)
         return httpx.Response(200, json={"pages": 1, "images": 0})
 
     http(handler)
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
 
     assert out["ok"], out.get("error")
     assert body["url"] == \
@@ -527,7 +527,7 @@ def test_pull_merges_and_deletes_nothing_local(wiki, http, monkeypatch):
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     http(lambda r: httpx.Response(200, content=payload))
 
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
     assert out["ok"], out.get("error")
     assert store.get_page("only-local") is not None, \
         "a local page the remote never had was removed by a pull"
@@ -547,7 +547,7 @@ def test_clone_creates_a_new_wiki_and_links_it(wiki, http, monkeypatch):
 
     before = {w["slug"] for w in wikis.list_wikis()}
     http(lambda r: httpx.Response(200, content=payload))
-    out = kahala.clone("https://kahala.example", "remote-wiki", "My Clone")
+    out = jamgrafpro.clone("https://kahala.example", "remote-wiki", "My Clone")
 
     assert out["ok"], out.get("error")
     fresh = out["wiki"]
@@ -561,7 +561,7 @@ def test_a_failed_clone_leaves_no_empty_wiki_behind(wiki, http, monkeypatch):
     before = {w["slug"] for w in wikis.list_wikis()}
     http(lambda r: httpx.Response(404, json={"detail": "No such wiki"}))
 
-    out = kahala.clone("https://kahala.example", "missing", "Doomed")
+    out = jamgrafpro.clone("https://kahala.example", "missing", "Doomed")
     assert not out["ok"]
     assert {w["slug"] for w in wikis.list_wikis()} == before, \
         "a failed clone left a wiki behind, which reads as an empty success"
@@ -576,7 +576,7 @@ def test_an_unreachable_kahala_changes_nothing_here(wiki, http, monkeypatch):
         raise httpx.ConnectError("no route to host")
 
     http(boom)
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
     assert not out["ok"] and "Couldn't reach" in out["error"]
     assert store.get_page("local") is not None
 
@@ -597,7 +597,7 @@ def test_each_refusal_says_what_to_do_about_it(wiki, http, monkeypatch,
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     http(lambda r: httpx.Response(code, json={"detail": "refused"}))
 
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert not out["ok"]
     assert expect in out["error"], f"{code} said: {out['error']}"
 
@@ -609,7 +609,7 @@ def test_a_version_mismatch_is_refused_whole(wiki, http, monkeypatch):
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     http(lambda r: httpx.Response(200, content=b"not a bundle at all"))
 
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
     assert not out["ok"] and "refused" in out["error"]
     assert store.get_page("local") is not None
 
@@ -653,7 +653,7 @@ def test_a_part_written_pull_says_so_rather_than_reporting_a_refusal(
     # below would then be reading a different data directory entirely.
     store.create_page = flaky
     try:
-        out = kahala.pull("main", full=True)
+        out = jamgrafpro.pull("main", full=True)
     finally:
         store.create_page = real_create
 
@@ -668,14 +668,14 @@ def test_a_part_written_pull_says_so_rather_than_reporting_a_refusal(
 
 
 def test_push_and_pull_refuse_before_the_network_when_not_linked(wiki):
-    assert "isn't linked" in kahala.push("main")["error"]
-    assert "isn't linked" in kahala.pull("main")["error"]
+    assert "isn't linked" in jamgrafpro.push("main")["error"]
+    assert "isn't linked" in jamgrafpro.pull("main")["error"]
 
 
 def test_they_refuse_when_signed_out(wiki, monkeypatch):
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
-    monkeypatch.setattr(kahalaauth, "access_token", lambda *a, **k: None)
-    assert "signed in" in kahala.push("main")["error"]
+    monkeypatch.setattr(jamgrafproauth, "access_token", lambda *a, **k: None)
+    assert "signed in" in jamgrafpro.push("main")["error"]
 
 
 # --- a LAN guest may not use any of this -------------------------------------
@@ -689,7 +689,7 @@ def test_a_guest_cannot_reach_the_kahala_routes(path):
     """Owner-only, and not merely for tidiness.
 
     A guest who could reach ``/kahala/clone`` or ``/kahala/link`` could point
-    this machine at a Kahala *they* name and push the owner's wiki to it. That
+    this machine at a Jamgraf Pro *they* name and push the owner's wiki to it. That
     is exfiltration, not a misconfiguration, so it sits with the other
     owner-only paths in ``auth``.
     """
@@ -711,7 +711,7 @@ def test_the_kahala_pane_renders_in_every_state(wiki, monkeypatch):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: True)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         out = client.get("/kahala")
         assert out.status_code == 200
@@ -737,7 +737,7 @@ def test_signing_in_does_not_bring_the_old_error_banner_back(wiki, monkeypatch):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: False)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: False)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         out = client.get("/kahala?error=You+aren%27t+signed+in+to+Kahala.")
         assert out.status_code == 200
@@ -771,7 +771,7 @@ def test_the_pane_says_why_when_there_is_no_secure_store(wiki, monkeypatch):
 
 
 def _kahala_post_routes() -> list[str]:
-    """Every mutating Kahala route, read off the app rather than hand-listed.
+    """Every mutating Jamgraf Pro route, read off the app rather than hand-listed.
 
     Hand-listing is how a route added next year quietly ships unguarded.
     """
@@ -822,7 +822,7 @@ def test_a_cross_site_post_is_refused(wiki, path):
 
 
 def _remote_wiki_with(pages=(("Alpha", "first body"),), element=True):
-    """A second local wiki standing in for Kahala's copy."""
+    """A second local wiki standing in for Jamgraf Pro's copy."""
     from jamgraf import elements
 
     other = wikis.create_wiki("Remote Source")
@@ -895,7 +895,7 @@ def test_an_incremental_pull_asks_for_a_changelog_and_applies_it(wiki, http,
         return httpx.Response(200, content=log.serialize())
 
     http(handler)
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
     assert out["ok"], out.get("error")
     assert out["mode"] == "incremental"
     assert store.get_page("alpha") is not None
@@ -916,7 +916,7 @@ def test_an_incremental_push_sends_only_what_the_peer_lacks(wiki, http,
         return httpx.Response(200, json={"created": ["local-only"]})
 
     http(handler)
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert out["ok"], out.get("error")
     assert out["mode"] == "incremental"
     assert "local-only" in [p.slug for p in sent["log"].pages]
@@ -937,7 +937,7 @@ def test_an_older_kahala_falls_back_to_the_whole_wiki_and_says_so(wiki, http,
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/wiki-changelog"):
-            # Exactly what a pre-v3 Kahala answers: no definition sections.
+            # Exactly what a pre-v3 Jamgraf Pro answers: no definition sections.
             return httpx.Response(200, json={
                 "format": "good-place.wiki-interchange/wiki-changelog",
                 "spec_version": 1, "yjs_protocol": 1,
@@ -945,7 +945,7 @@ def test_an_older_kahala_falls_back_to_the_whole_wiki_and_says_so(wiki, http,
         return httpx.Response(200, content=payload)
 
     http(handler)
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
     assert out["ok"], out.get("error")
     assert out["mode"] == "full"
     assert "older interchange" in out["note"], \
@@ -965,7 +965,7 @@ def test_a_real_error_does_not_quietly_retry_the_expensive_way(wiki, http,
         return httpx.Response(403, json={"detail": "nope"})
 
     http(handler)
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
     assert not out["ok"] and "owner or admin" in out["error"]
     assert not any("snapshot" in c for c in calls), \
         "a 403 sent us round again for the whole wiki instead of reporting it"
@@ -979,7 +979,7 @@ def test_the_full_flag_skips_the_incremental_path_entirely(wiki, http,
     payload = _bundle_of(remote)
     seen = http(lambda r: httpx.Response(200, content=payload))
 
-    out = kahala.pull("main", full=True)
+    out = jamgrafpro.pull("main", full=True)
     assert out["ok"] and out["mode"] == "full"
     assert all("changelog" not in str(r.url) for r in seen)
 
@@ -1020,7 +1020,7 @@ def test_the_desktop_shell_gets_a_url_instead_of_a_redirect(wiki, http,
                                                             monkeypatch):
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
     http(lambda r: httpx.Response(200, json={
         "authorization_endpoint": "https://kc.example/auth",
         "token_endpoint": "https://kc.example/token"}))
@@ -1039,7 +1039,7 @@ def test_the_desktop_shell_gets_a_url_instead_of_a_redirect(wiki, http,
 def test_a_browser_still_gets_the_ordinary_redirect(wiki, http, monkeypatch):
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
     http(lambda r: httpx.Response(200, json={
         "authorization_endpoint": "https://kc.example/auth",
         "token_endpoint": "https://kc.example/token"}))
@@ -1059,13 +1059,13 @@ def test_an_external_callback_lands_on_a_page_not_in_the_app_ui(wiki, http,
     """
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
     http(lambda r: httpx.Response(200, json={
         "authorization_endpoint": "https://kc.example/auth",
         "token_endpoint": "https://kc.example/token",
         "access_token": "at", "refresh_token": "rt", "expires_in": 300}))
 
-    _url, state = kahalaauth.begin(external=True)
+    _url, state = jamgrafproauth.begin(external=True)
     with _client(app) as client:
         out = client.get(f"/kahala/callback?code=c&state={state}",
                          follow_redirects=False)
@@ -1077,13 +1077,13 @@ def test_an_in_window_callback_still_redirects_into_the_pane(wiki, http,
                                                              monkeypatch):
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
     http(lambda r: httpx.Response(200, json={
         "authorization_endpoint": "https://kc.example/auth",
         "token_endpoint": "https://kc.example/token",
         "access_token": "at", "refresh_token": "rt", "expires_in": 300}))
 
-    _url, state = kahalaauth.begin()          # external defaults to False
+    _url, state = jamgrafproauth.begin()          # external defaults to False
     with _client(app) as client:
         out = client.get(f"/kahala/callback?code=c&state={state}",
                          follow_redirects=False)
@@ -1092,49 +1092,49 @@ def test_an_in_window_callback_still_redirects_into_the_pane(wiki, http,
 
 def test_an_unknown_state_is_treated_as_external(wiki):
     """A callback we never started must not steer the app's own window."""
-    assert kahalaauth.is_external("never-minted")
+    assert jamgrafproauth.is_external("never-minted")
 
 
 def test_the_pane_polls_rather_than_leaving_a_stale_answer(wiki, monkeypatch):
     """The desktop sign-in ends elsewhere, so this window gets no event."""
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: False)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: False)
     with _client(app) as client:
         assert client.get("/kahala/state?wiki=main").json()["signed_in"] is False
-        monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
+        monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: True)
         assert client.get("/kahala/state?wiki=main").json()["signed_in"] is True
 
 
-# --- a push cannot create the wiki on Kahala ---------------------------------
+# --- a push cannot create the wiki on Jamgraf Pro ---------------------------------
 #
 # Creating one there is `POST /wikis/create`, a session-authenticated browser
-# form, and Kahala only accepts our bearer token on `/api/*` — so Jamgraf
+# form, and Jamgraf Pro only accepts our bearer token on `/api/*` — so Jamgraf
 # genuinely cannot do it, and the interface has to say so rather than let
 # someone link to a name that was never going to work.
 
 
 def test_status_points_at_where_a_wiki_gets_created(wiki):
-    kahala.link("main", "https://kahala.example", "remote-wiki")
-    assert kahala.status("main")["manage_url"] == "https://kahala.example/wikis"
+    jamgrafpro.link("main", "https://kahala.example", "remote-wiki")
+    assert jamgrafpro.status("main")["manage_url"] == "https://kahala.example/wikis"
 
 
 def test_an_unlinked_wiki_offers_no_stray_link(wiki):
-    assert kahala.status("main")["manage_url"] == ""
+    assert jamgrafpro.status("main")["manage_url"] == ""
 
 
 def test_a_missing_remote_wiki_points_at_creating_it(wiki, http, monkeypatch):
     """The 404 used to send people hunting for a typo or the wrong account.
 
     Those are real causes, but the likeliest one by far — for anybody setting
-    this up for the first time — is that they never made the wiki on Kahala.
+    this up for the first time — is that they never made the wiki on Jamgraf Pro.
     Since #114 Jamgraf can make it, so the answer names the button that does.
     """
     _signed_in(monkeypatch)
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     http(lambda r: httpx.Response(404, json={"detail": "No such wiki"}))
 
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert not out["ok"]
     assert "doesn't create the wiki" in out["error"], out["error"]
     assert "Create it there" in out["error"], \
@@ -1150,7 +1150,7 @@ def test_the_pane_offers_to_create_the_wiki_and_the_way_by_hand(wiki,
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: True)
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         body = client.get("/kahala?wiki=main").text
@@ -1167,23 +1167,23 @@ def test_the_pane_offers_to_create_the_wiki_and_the_way_by_hand(wiki,
 def test_the_remote_name_defaults_to_this_wikis_own_slug(wiki):
     """Not its display name: the field wants a slug.
 
-    Kahala derives its slug from the name typed into *its* form, so "StartupOS"
+    Jamgraf Pro derives its slug from the name typed into *its* form, so "StartupOS"
     and "startupos" are not interchangeable there — and the placeholder used to
     say "beaconlight" no matter which wiki you were looking at, which is a
     suggestion that is wrong for everyone but one.
     """
-    assert kahala.suggested_link("startupos")["remote"] == "startupos"
+    assert jamgrafpro.suggested_link("startupos")["remote"] == "startupos"
 
 
 def test_the_address_defaults_to_one_already_in_use(wiki):
-    """People have one Kahala, not one per wiki.
+    """People have one Jamgraf Pro, not one per wiki.
 
     With nothing linked yet it is the hosted Jamgraf Pro (#117), not an empty
     field; once something is linked, that address wins over the default."""
-    assert kahala.suggested_link("main")["base_url"] == kahala.DEFAULT_BASE_URL
+    assert jamgrafpro.suggested_link("main")["base_url"] == jamgrafpro.DEFAULT_BASE_URL
     wikis.set_link("beaconlight", "https://kahala.example", "beaconlight")
-    assert kahala.suggested_link("main")["base_url"] == "https://kahala.example"
-    assert kahala.suggested_link("main")["remote"] == "main", \
+    assert jamgrafpro.suggested_link("main")["base_url"] == "https://kahala.example"
+    assert jamgrafpro.suggested_link("main")["remote"] == "main", \
         "the borrowed address dragged the other wiki's name along with it"
 
 
@@ -1200,7 +1200,7 @@ def test_the_pane_prefills_both(wiki):
 
 # --- the slug is not the display name ----------------------------------------
 #
-# Kahala's Wikis page shows both ("StartupOS /startupos") and the interchange
+# Jamgraf Pro's Wikis page shows both ("StartupOS /startupos") and the interchange
 # wire addresses by slug. Linking to the display name produces a 404 that reads
 # like a permissions problem, at push time, long after the mistake. Both sides
 # derive slugs with the same `slugify`, so we can catch it where it is typed and
@@ -1208,7 +1208,7 @@ def test_the_pane_prefills_both(wiki):
 
 
 def test_linking_to_a_display_name_is_refused_with_the_slug(wiki):
-    out = kahala.link("main", "https://kahala.example", "StartupOS")
+    out = jamgrafpro.link("main", "https://kahala.example", "StartupOS")
     assert not out["ok"]
     assert "startupos" in out["error"] and "slug" in out["error"]
     assert wikis.get_link("main") is None, "the bad link was stored anyway"
@@ -1216,7 +1216,7 @@ def test_linking_to_a_display_name_is_refused_with_the_slug(wiki):
 
 @pytest.mark.parametrize("good", ["startupos", "beaconlight", "ever-afterlife"])
 def test_a_real_slug_still_links(wiki, good):
-    assert kahala.link("main", "https://kahala.example", good)["ok"]
+    assert jamgrafpro.link("main", "https://kahala.example", good)["ok"]
 
 
 def test_an_existing_bad_link_gets_the_answer_in_the_404(wiki, http, monkeypatch):
@@ -1226,7 +1226,7 @@ def test_an_existing_bad_link_gets_the_answer_in_the_404(wiki, http, monkeypatch
     wikis.set_link("main", "https://kahala.example", "StartupOS")   # bypasses link()
     http(lambda r: httpx.Response(404, json={"detail": "No such wiki"}))
 
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert not out["ok"]
     assert "probably “startupos”" in out["error"], out["error"]
     assert "Forget this link" in out["error"]
@@ -1238,22 +1238,22 @@ def test_a_404_for_a_slug_that_is_already_a_slug_offers_no_false_hint(wiki, http
     _signed_in(monkeypatch)
     wikis.set_link("main", "https://kahala.example", "startupos")
     http(lambda r: httpx.Response(404, json={"detail": "No such wiki"}))
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert "display name" not in out["error"]
     assert "another tenant" in out["error"]
 
 
-# --- which Kahala am I signed in to? -----------------------------------------
+# --- which Jamgraf Pro am I signed in to? -----------------------------------------
 
 
 def test_the_pane_names_the_sign_in_server(wiki, monkeypatch):
     """"Signed in." alone is a claim the reader cannot check, and there is more
-    than one Kahala."""
+    than one Jamgraf Pro."""
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "issuer", lambda: "https://kc.example/realms/gp")
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda *a, **k: True)
+    monkeypatch.setattr(jamgrafproauth, "issuer", lambda: "https://kc.example/realms/gp")
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: True)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         body = client.get("/kahala").text
     assert "https://kc.example/realms/gp" in body
@@ -1264,7 +1264,7 @@ def test_the_pane_names_the_sign_in_server(wiki, monkeypatch):
 # --- report what the server said, then interpret ------------------------------
 #
 # Two 404s wear the same clothes. FastAPI answers an unmatched route with
-# {"detail": "Not Found"}; Kahala's own handler says "No such wiki". Collapsing
+# {"detail": "Not Found"}; Jamgraf Pro's own handler says "No such wiki". Collapsing
 # them into one confident sentence about wiki names sent two separate
 # investigations down the wrong road, so the server's words come first now.
 
@@ -1275,7 +1275,7 @@ def test_an_absent_route_is_not_reported_as_a_missing_wiki(wiki, http,
     wikis.set_link("main", "https://kahala.example", "startupos")
     http(lambda r: httpx.Response(404, json={"detail": "Not Found"}))
 
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert not out["ok"]
     assert "too old for the interchange API" in out["error"], out["error"]
     assert "Nothing is wrong with the link" in out["error"]
@@ -1292,7 +1292,7 @@ def test_a_missing_wiki_during_the_probe_is_not_retried_as_a_full_push(
     wikis.set_link("main", "https://kahala.example", "startupos")
     seen = http(lambda r: httpx.Response(404, json={"detail": "No such wiki"}))
 
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert not out["ok"] and "No such wiki" in out["error"]
     assert not any(r.method == "POST" and r.url.path.endswith("/snapshot")
                    for r in seen), "it uploaded the wiki anyway"
@@ -1302,7 +1302,7 @@ def test_the_servers_own_words_survive_into_every_404(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     wikis.set_link("main", "https://kahala.example", "startupos")
     http(lambda r: httpx.Response(404, json={"detail": "Wiki is archived"}))
-    assert "Wiki is archived" in kahala.push("main")["error"]
+    assert "Wiki is archived" in jamgrafpro.push("main")["error"]
 
 
 # --- the changelog path, when BOTH sides already have the page ----------------
@@ -1350,7 +1350,7 @@ def test_a_page_both_sides_have_travels_as_a_usable_changelog(wiki):
 
 
 def test_a_double_wrapped_changelog_from_a_peer_is_repaired_and_reported(wiki):
-    """Kahala still ships this shape. Tolerate it — but never silently."""
+    """Jamgraf Pro still ships this shape. Tolerate it — but never silently."""
     sender, receiver = _two_wikis_sharing_a_page()
     peer = _as(receiver, store.wiki_state_vector)
     log = _as(sender, lambda: store.wiki_changelog_for(peer))

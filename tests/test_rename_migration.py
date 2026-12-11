@@ -1,7 +1,7 @@
 """The first launch after the rename moves an existing install, and loses nothing.
 
 Three things a pre-rename install has under the old name: its data directory,
-its Kahala sign-in in the Keychain, and — when the old updater installed the
+its Jamgraf Pro sign-in in the Keychain, and — when the old updater installed the
 rename in place — the app bundle's own folder. Plus the Help wiki's prose, which
 seeding would otherwise leave saying "Waikiki" forever.
 
@@ -208,7 +208,7 @@ def test_the_packaged_app_runs_the_move_before_creating_its_data_folder(tmp_path
     assert (support / "Waikiki").is_symlink()
 
 
-# --- The Kahala sign-in in the Keychain ----------------------------------------
+# --- The Jamgraf Pro sign-in in the Keychain ----------------------------------------
 
 ACCOUNT = "kahala:https://kc.example/realms/good-place"
 
