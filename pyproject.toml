@@ -71,7 +71,7 @@ desktop = ["pywebview>=6.2"]
 
 # Templates, static assets and the vendored interchange library are runtime
 # data, not incidental files — the server 500s without the first two, and the
-# Kahala round-trip needs the third. Hatchling ships only .py by default.
+# Jamgraf Pro round-trip needs the third. Hatchling ships only .py by default.
 [tool.hatch.build.targets.wheel]
 packages = ["jamgraf"]
 

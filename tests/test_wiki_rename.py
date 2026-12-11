@@ -136,11 +136,15 @@ def test_the_kahala_link_rides_along(wiki):
     """The link records a *remote* name, which a local rename does not touch."""
     slug = wikis.create_wiki("Linked")
     wikis.set_link(slug, "https://kahala.example", "startupos")
+    wikis.record_sync(slug, "pull")
+    before = wikis.get_link(slug)
 
     wikis.change_slug(slug, "renamed")
 
-    assert wikis.get_link("renamed") == {"base_url": "https://kahala.example",
-                                         "remote": "startupos"}
+    # The whole record, sync history included (issue #101): a renamed wiki that
+    # suddenly read "never pulled" would be the misleading status coming back.
+    assert wikis.get_link("renamed") == before
+    assert before["remote"] == "startupos" and before["last_pull"]
 
 
 def test_the_default_wiki_pointer_follows_its_wiki(wiki):
