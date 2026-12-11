@@ -38,6 +38,11 @@ StartupOS) — each is its own SQLite file under `data/wikis/`. Pages, search, a
 `[[wiki links]]` **never cross between wikis**: a link resolves only within the
 active wiki's own database, so contamination is structurally impossible.
 
+A new install starts with **Main** and **Help** only. Add more from *Manage
+wikis*, or clone one from Jamgraf Pro. (Earlier versions also created empty
+*Beaconlight*, *Crosslake* and *StartupOS* wikis on first launch; an install that
+has them keeps them.)
+
 - **Humans** switch with the wiki dropdown in the header (a per-browser cookie).
 - **Claude** has a *separate* active wiki, changed only with the MCP
   `switch_wiki` tool. Every content tool refuses to run until a wiki is chosen
@@ -316,10 +321,16 @@ on Jamgraf Pro and removes nothing there; a pull does the same here. So a page y
 deleted locally is still on Jamgraf Pro afterwards, and the next pull brings it back.
 Removing a page from both is a deliberate act on both.
 
-The wiki has to already exist on Jamgraf Pro — a push won't create it, because
-creating one there is a browser form tied to your Jamgraf Pro session rather than
-something the app's token can reach. *Open Jamgraf Pro…* takes you to the page where
-you make one.
+Pick which local wiki you're linking at the top of the pane; the address starts
+as `https://jamgraf.verinfast.com`. Once you're signed in, the pane lists the
+wikis your account can see there — and names the workspace they're in — so you
+can clone one or link to it without copying a slug by hand. A push doesn't create
+the wiki: tick *Create it on Jamgraf Pro* when linking, or press *Create it
+there*, and Jamgraf makes it (that takes an owner or admin of your workspace; on
+an older server, *Open Jamgraf Pro…* goes to the page where you make one).
+An old `kahala.…` address still works — Jamgraf swaps in its `jamgraf.…`
+successor itself rather than following the server's redirect, which would hand
+your sign-in token to whatever host a redirect names.
 
 Only what changed travels — a few kilobytes rather than the whole wiki — and
 custom elements, templates and images travel with the pages, so a page never

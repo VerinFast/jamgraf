@@ -1117,12 +1117,12 @@ def test_an_unlinked_wiki_offers_no_stray_link(wiki):
     assert jamgrafpro.status("main")["manage_url"] == ""
 
 
-def test_a_missing_remote_wiki_says_a_push_cannot_create_it(wiki, http,
-                                                            monkeypatch):
+def test_a_missing_remote_wiki_points_at_creating_it(wiki, http, monkeypatch):
     """The 404 used to send people hunting for a typo or the wrong account.
 
     Those are real causes, but the likeliest one by far — for anybody setting
     this up for the first time — is that they never made the wiki on Jamgraf Pro.
+    Since #114 Jamgraf can make it, so the answer names the button that does.
     """
     _signed_in(monkeypatch)
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
@@ -1130,15 +1130,17 @@ def test_a_missing_remote_wiki_says_a_push_cannot_create_it(wiki, http,
 
     out = jamgrafpro.push("main")
     assert not out["ok"]
-    assert "cannot create a wiki" in out["error"], out["error"]
+    assert "doesn't create the wiki" in out["error"], out["error"]
+    assert "Create it there" in out["error"], \
+        "the likeliest cause is named without the way to fix it"
     assert "No such wiki" in out["error"], \
         "the server's own words were dropped in favour of our interpretation"
     assert "another tenant" in out["error"], \
         "the other genuine causes were dropped rather than de-emphasised"
 
 
-def test_the_pane_says_a_push_cannot_create_and_offers_the_way_there(wiki,
-                                                                     monkeypatch):
+def test_the_pane_offers_to_create_the_wiki_and_the_way_by_hand(wiki,
+                                                                 monkeypatch):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
@@ -1146,7 +1148,9 @@ def test_the_pane_says_a_push_cannot_create_and_offers_the_way_there(wiki,
     wikis.set_link("main", "https://kahala.example", "remote-wiki")
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         body = client.get("/kahala?wiki=main").text
-    assert "can’t create the wiki on Jamgraf Pro" in body
+    assert "doesn’t create the wiki on Jamgraf Pro" in body
+    assert 'action="/kahala/create"' in body, \
+        "a never-synced link offers no way to make the wiki there"
     assert 'data-open-url="https://kahala.example/wikis"' in body, \
         "no way to reach the page where a wiki is actually created"
 
@@ -1166,8 +1170,11 @@ def test_the_remote_name_defaults_to_this_wikis_own_slug(wiki):
 
 
 def test_the_address_defaults_to_one_already_in_use(wiki):
-    """People have one Jamgraf Pro, not one per wiki."""
-    assert jamgrafpro.suggested_link("main")["base_url"] == ""
+    """People have one Jamgraf Pro, not one per wiki.
+
+    With nothing linked yet it is the hosted Jamgraf Pro (#117), not an empty
+    field; once something is linked, that address wins over the default."""
+    assert jamgrafpro.suggested_link("main")["base_url"] == jamgrafpro.DEFAULT_BASE_URL
     wikis.set_link("beaconlight", "https://kahala.example", "beaconlight")
     assert jamgrafpro.suggested_link("main")["base_url"] == "https://kahala.example"
     assert jamgrafpro.suggested_link("main")["remote"] == "main", \

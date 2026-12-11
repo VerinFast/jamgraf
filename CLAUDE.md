@@ -75,9 +75,11 @@ two in parity (same substance, different voice) whenever you change either.
   and docs. Its build-time code name survives only in **addresses other things
   hold**, which keep their value as rule 13's old names do: routes
   (`/kahala/*`), MCP tool names (`kahala_*`), config keys (`kahala_issuer`,
-  `kahala_client_id`), the `kahala` key in `wikis.json`, the capability id, the
-  Keychain account prefix, and good-place's `services/kahala`. Don't rename
-  those, and don't reintroduce the code name anywhere else. **Linked is not synced** (issue #101): `wikis.set_link` stamps
+  `kahala_client_id`), the `kahala` key in `wikis.json`, the capability id and
+  the Keychain account prefix. Don't rename those, and don't reintroduce the
+  code name anywhere else. (good-place's service was `services/kahala`; it is
+  now `services/jamgraf-pro`.) **Linked is not synced** (issue #101):
+  `wikis.set_link` stamps
   `linked_at` and `wikis.record_sync` stamps `last_pull`/`last_push` only after
   a transfer reports ok, so the pane can say "never pulled" instead of letting
   an empty linked wiki read as an empty remote.
@@ -413,7 +415,19 @@ two in parity (same substance, different voice) whenever you change either.
     to whoever you share one with. **Redirects are never followed** — `httpx`
     re-sends the `Authorization` header across a 3xx, which hands a bearer token
     to whatever host the response names, so every client sets
-    `follow_redirects=False` and reports the location instead. And **`/kahala` is
+    `follow_redirects=False` and reports the location instead. The retired
+    `kahala.<apex>` hosts are reached by **rewriting before the request**, from
+    the fixed table `jamgrafpro.LEGACY_HOSTS` on an exact https host match — never by
+    following their 301 — and widening that table is a security decision, as
+    with `calendarfeed.ALLOWED_HOSTS`. For the same reason the remote-wiki
+    picker (`POST /kahala/remote-wikis`) is a POST: its address is the caller's,
+    and only POSTs get the same-origin check — which limits who may ask, not
+    where the token goes, so an address that isn't `jamgrafpro.known_base` gets no
+    request until the person presses a button naming that host. A link that asked to **create**
+    the remote wiki is recorded only once the server says it exists. And the
+    default issuer changed (`delegate.verinfast.com/kc`): a token stored under
+    the old default is **moved, never written back**, and sign-out deletes under
+    both, exactly as rule 13 does for the Keychain service. And **`/kahala` is
     owner-only** (`auth._GUEST_DENY_PREFIX`): a LAN guest who could link or clone
     could aim this machine at a Jamgraf Pro server they name and push the owner's wiki to it,
     which is exfiltration, not misconfiguration — the MCP surface draws the same
@@ -450,8 +464,8 @@ two in parity (same substance, different voice) whenever you change either.
     merged", not "refused" — `store.import_wiki_bundle` reports when writing
     begins, because "refused" is a promise that nothing changed (the partial
     state itself is the accepted limit: `docs/data-safety.md` question 4).
-    `tests/test_jamgraf_pro_sync.py`, `tests/test_sync_history.py` and
-    `tests/test_secretstore.py` guard all of it;
+    `tests/test_jamgraf_pro_sync.py`, `tests/test_jamgraf_pro_link.py`,
+    `tests/test_sync_history.py` and `tests/test_secretstore.py` guard all of it;
     the redirect, credential-location, CSRF, older-peer, path-segment,
     control-character, rotation and partly-merged cases are each written to fail
     if the guard is removed, and must not be relaxed to make something pass.

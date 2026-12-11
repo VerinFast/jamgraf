@@ -1,7 +1,10 @@
 """Linking a local wiki to a Jamgraf Pro one: clone it down, push it up, pull it back.
 
 Jamgraf Pro is the multi-tenant server half of the same wiki (good-place
-``services/kahala``). Both ends speak the shared, version-gated
+``services/jamgraf-pro``, formerly ``services/kahala``). People know it as
+**Jamgraf Pro**, and every string this module returns says so; "Jamgraf Pro" in the
+code is the code name, kept because routes, tool names and registry keys are
+addresses other things hold. Both ends speak the shared, version-gated
 ``wiki-interchange`` format -- Jamgraf through its vendored copy -- so this
 module is only the **wire**: it moves a whole-wiki bundle over Jamgraf Pro's
 ``/api/interchange/*`` routes and hands it to :mod:`store`, which is where every
@@ -41,18 +44,67 @@ import contextlib
 import json
 import tempfile
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
-from . import db, jamgrafproauth, secretstore, store, wikis
+from . import appconfig, db, jamgrafproauth, secretstore, store, wikis
 from .vendor import wiki_interchange as wi
 
 # A real wiki is ~215 pages / ~57MB, so reads and writes get room while the
-# connect timeout stays short -- an unreachable host should fail quickly.
-_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=10.0)
+# connect timeout stays short -- an unreachable host should fail quickly. The
+# read timeout sits just past the hosted server's 600s load-balancer timeout
+# (good-place `jamgraf-pro-backendconfig.yaml`): Jamgraf Pro imports a push
+# inside the request, so the slow end is its answer, and giving up first would
+# turn a push that is still landing into "couldn't reach".
+_TIMEOUT = httpx.Timeout(connect=10.0, read=660.0, write=300.0, pool=10.0)
 
 _UA = "Jamgraf"
+
+# Where a link form starts when nothing on this machine is linked yet (#117).
+# Overridable like the issuer, for anyone running their own Jamgraf Pro.
+DEFAULT_BASE_URL = "https://jamgraf.verinfast.com"
+
+# The retired `kahala.<apex>` hosts and the host each one now redirects to --
+# the same pairs as Jamgraf Pro's own `legacyHostRedirects` (good-place
+# `deploy/*/values.yaml`). Issue #114.
+#
+# Those hosts answer every request with a 301/308, and we never follow one
+# (module docstring, fact 3): `httpx` would re-send the bearer token to whatever
+# host the redirect names. So the rewrite happens HERE, before the request
+# exists, and only for pairs written down in this table -- which is the
+# difference between "we know where this host went" and "a response told us to
+# go somewhere". Like `calendarfeed.ALLOWED_HOSTS`, adding a pair is a security
+# decision, not a convenience: the token goes wherever the right-hand side says.
+LEGACY_HOSTS = {
+    "kahala.kwirker.com": "jamgraf.kwirker.com",
+    "kahala.verinfast.com": "jamgraf.verinfast.com",
+}
+
+
+def default_base_url() -> str:
+    return canonical_base(appconfig.get("kahala_base_url") or DEFAULT_BASE_URL)
+
+
+def canonical_base(base_url: str) -> str:
+    """``base_url`` trimmed, with a retired host swapped for its successor.
+
+    Exact host match only, and only for https: a legacy name on another scheme
+    or port is left alone and gets whatever refusal it would have got anyway.
+    So does an address too malformed to parse (an unclosed ``[``, a port that
+    isn't a number): ``urlsplit`` raises on those, and a raise here was a 500
+    where the person should have read that the address is wrong.
+    """
+    base_url = (base_url or "").strip().rstrip("/")
+    try:
+        parts = urlsplit(base_url)
+        port = parts.port
+    except ValueError:
+        return base_url
+    new = LEGACY_HOSTS.get((parts.hostname or "").lower())
+    if parts.scheme != "https" or new is None or port not in (None, 443):
+        return base_url
+    return urlunsplit(("https", new, parts.path, parts.query, parts.fragment))
 
 
 # --- the link ----------------------------------------------------------------
@@ -96,23 +148,42 @@ def _bad_remote(remote: str) -> str:
     return ""
 
 
-def link(slug: str, base_url: str, remote: str) -> dict:
-    """Record that local wiki ``slug`` corresponds to ``remote`` on ``base_url``."""
-    base_url = (base_url or "").strip().rstrip("/")
+def link(slug: str, base_url: str, remote: str, create: bool = False) -> dict:
+    """Record that local wiki ``slug`` corresponds to ``remote`` on ``base_url``.
+
+    Local only, unless ``create``: then the wiki is made on Jamgraf Pro first
+    (or found already there) and the link is recorded only once that worked --
+    a link to a wiki that doesn't exist is the state that used to surface hours
+    later as a push 404 (#114).
+    """
+    base_url = canonical_base(base_url)
     remote = (remote or "").strip()
     if not wikis.exists(slug):
         return _err("There is no local wiki by that name.")
     if not base_url or not remote:
         return _err("A Jamgraf Pro address and the name of the wiki there are both "
                     "needed.")
-    if not jamgrafproauth.secure_url(base_url):
+    if not _sendable(base_url):
         return _err(f"{base_url} isn't an https address. A sign-in token is "
                     "sent with every request, so this has to be https.")
     wrong = _bad_remote(remote)
     if wrong:
         return _err(wrong)
-    wikis.set_link(slug, base_url, remote)
-    return {"ok": True, "error": "", "base_url": base_url, "remote": remote}
+    made: dict = {}
+    if create:
+        made = _ensure_remote(base_url, remote, wikis.name_of(slug))
+        if not made["ok"]:
+            return made
+        remote = made["remote"]
+    if not wikis.set_link(slug, base_url, remote):
+        # The local wiki went away while the server was answering. Say what is
+        # true: the wiki may now exist there, and nothing here points at it.
+        return _err("The local wiki was removed while this was running, so "
+                    "nothing was linked." + (f" “{remote}” was created on "
+                    "Jamgraf Pro and is still there." if made.get("created")
+                    else ""))
+    return {"ok": True, "error": "", "base_url": base_url, "remote": remote,
+            "created": made.get("created", False), "note": made.get("note", "")}
 
 
 def unlink(slug: str) -> dict:
@@ -133,19 +204,21 @@ def suggested_link(slug: str) -> dict:
 
     ``base_url`` comes from any wiki already linked on this machine: people have
     one Jamgraf Pro, not one per wiki, and re-typing it is the step where a typo turns
-    into a 404 that reads like a permissions problem.
+    into a 404 that reads like a permissions problem. With nothing linked yet it
+    is the hosted Jamgraf Pro (#117) rather than an empty field with an
+    ``example.com`` placeholder in it.
     """
     for other in wikis.list_wikis():
         lk = wikis.get_link(other["slug"])
         if lk and lk.get("base_url"):
-            return {"base_url": lk["base_url"], "remote": slug}
-    return {"base_url": "", "remote": slug}
+            return {"base_url": canonical_base(lk["base_url"]), "remote": slug}
+    return {"base_url": default_base_url(), "remote": slug}
 
 
 def status(slug: str) -> dict:
     """Everything the UI and the MCP tool need, without touching the network."""
     can, why = jamgrafproauth.can_sign_in()
-    lk = wikis.get_link(slug) or {}
+    lk = _canonical(wikis.get_link(slug)) or {}
     return {
         "wiki": slug,
         "linked": bool(lk),
@@ -179,12 +252,178 @@ def status(slug: str) -> dict:
         # the reader cannot check, and there is more than one Jamgraf Pro — so name
         # the realm, and let the pane say that one sign-in covers the install.
         "issuer": jamgrafproauth.issuer(),
-        # Where to create a wiki on that Jamgraf Pro. Jamgraf cannot do it: creating
-        # one is `POST /wikis/create`, a session-authenticated browser form, and
-        # our bearer token is only accepted on `/api/*`. So we send the person
-        # to the page they are already signed in to rather than pretending.
+        # The server's own Wikis page. Jamgraf can create a wiki there now
+        # (`create_remote`, #114), but a server older than that route can't be
+        # asked to, and this is where the person does it by hand instead.
         "manage_url": f"{lk['base_url']}/wikis" if lk.get("base_url") else "",
     }
+
+
+# --- creating and finding wikis there (#114, #117) ----------------------------
+
+
+def create_remote(slug: str) -> dict:
+    """Make the linked wiki on Jamgraf Pro, or confirm it is already there.
+
+    ``PUT /api/interchange/wikis/{remote}``: idempotent, so pressing it on a wiki
+    that exists is a harmless "already there". Gated server-side on OWNER/ADMIN
+    of the caller's workspace, the same gate as the push it exists to serve.
+    """
+    if not wikis.exists(slug):
+        return _err("There is no local wiki by that name.")
+    lk = _canonical(wikis.get_link(slug))
+    if not lk:
+        return _err("This wiki isn't linked to a Jamgraf Pro wiki yet.")
+    return _ensure_remote(lk["base_url"], lk["remote"], wikis.name_of(slug))
+
+
+def _sendable(base_url: str) -> bool:
+    """https with a host, and a port that parses: somewhere a token may go."""
+    if not jamgrafproauth.secure_url(base_url):
+        return False
+    try:
+        urlsplit(base_url).port
+    except ValueError:
+        return False
+    return True
+
+
+def known_base(base_url: str) -> bool:
+    """Whether ``base_url`` is a Jamgraf Pro this install already trusts.
+
+    That is the default address, or one some local wiki is already linked to --
+    a link is the person saying "my token goes here", and push and pull already
+    send it there. Anything else is an address merely *typed*, and the picker
+    may not send the token to it until the person asks (see `remote_wikis`).
+    """
+    base_url = canonical_base(base_url)
+    if base_url == default_base_url():
+        return True
+    for w in wikis.list_wikis():
+        lk = _canonical(wikis.get_link(w["slug"]))
+        if lk and lk["base_url"] == base_url:
+            return True
+    return False
+
+
+def remote_wikis(base_url: str, confirmed: bool = False) -> dict:
+    """The wikis this account can see on ``base_url``, for a picker (#117).
+
+    ``GET /api/wikis`` answers for the caller's **workspace** (tenant) and names
+    it, so the pane can say where a link will land instead of leaving the
+    person to guess (#107). Each entry carries the local wiki already linked to
+    it, if any, so the picker can say "already here" rather than offer a second
+    clone.
+
+    The address is the caller's. That is why the route serving this is a POST:
+    the middleware's same-origin check covers every POST under ``/kahala``, and
+    a GET would let any web page aim our bearer token at a host it names.
+
+    Same-origin says *who* may ask, not *where* the token goes, and the pane
+    looks a list up as an address is typed. So an address that isn't
+    `known_base` is answered with ``confirm: True`` and no request at all until
+    ``confirmed`` -- which the pane sends only from a button naming that host.
+    Otherwise a mistyped or pasted address would receive the token on a
+    ``change`` event, before anybody pressed Link.
+    """
+    base_url = canonical_base(base_url)
+    if not base_url:
+        return _err("A Jamgraf Pro address is needed.")
+    if not _sendable(base_url):
+        return _err(f"{base_url} isn't an https address. A sign-in token is "
+                    "sent with every request, so this has to be https.")
+    if not confirmed and not known_base(base_url):
+        return {"ok": False, "confirm": True, "base_url": base_url,
+                "error": (f"{base_url} isn't a Jamgraf Pro this app has used "
+                          "before. Listing its wikis sends your sign-in "
+                          "token there.")}
+    token = jamgrafproauth.access_token()
+    if not token:
+        return _err(_signed_out())
+    lk = {"base_url": base_url, "remote": ""}
+    try:
+        with _client() as client:
+            resp = client.get(f"{base_url}/api/wikis", headers=_auth(token))
+    except httpx.HTTPError as exc:
+        return _err(_unreachable(base_url, exc))
+    if resp.status_code == 404:
+        return _err(f"{base_url} can't list its wikis for Jamgraf — it may be "
+                    "an older Jamgraf Pro. Type the wiki's name instead; its "
+                    "Wikis page shows it.")
+    if resp.status_code == 403:
+        return _err("Jamgraf Pro says this account isn't in any workspace "
+                    f"there: {_reason(resp)}. Someone has to invite you first.")
+    if resp.status_code != 200:
+        return _refusal(resp, lk, "list") or _err("Unexpected answer.")
+
+    body = _json(resp)
+    here = {}
+    for w in wikis.list_wikis():
+        other = _canonical(wikis.get_link(w["slug"]))
+        if other and other["base_url"] == base_url:
+            here.setdefault(other["remote"], w["slug"])
+    listed = []
+    for w in body.get("wikis") or []:
+        if not isinstance(w, dict):
+            continue
+        remote = str(w.get("slug") or "")
+        # A name that couldn't be linked can't be offered: picking it would only
+        # earn the refusal `link` gives a typed one.
+        if not remote or _bad_remote(remote):
+            continue
+        listed.append({"slug": remote, "name": str(w.get("name") or remote),
+                       "linked_to": here.get(remote, "")})
+    return {"ok": True, "error": "", "base_url": base_url,
+            "tenant": str(body.get("tenant") or ""), "wikis": listed}
+
+
+def _ensure_remote(base_url: str, remote: str, name: str = "") -> dict:
+    token = jamgrafproauth.access_token()
+    if not token:
+        return _err(_signed_out())
+    lk = {"base_url": base_url, "remote": remote}
+    try:
+        with _client() as client:
+            resp = client.put(_wiki_url(lk), headers=_auth(token),
+                              json={"name": name} if name else None)
+    except httpx.HTTPError as exc:
+        return _err(_unreachable(base_url, exc))
+
+    code = resp.status_code
+    if code in (200, 201):
+        # The server uses the slug verbatim and says so; record what it says it
+        # made rather than what we asked for, and refuse one we couldn't use.
+        got = str(_json(resp).get("wiki") or remote)
+        if _bad_remote(got):
+            return _err(f"Jamgraf Pro answered with a wiki name Jamgraf can't "
+                        f"use (“{got}”), so nothing was linked.")
+        created = code == 201
+        return {"ok": True, "error": "", "created": created, "remote": got,
+                "note": (f"Created “{got}” on Jamgraf Pro." if created else
+                         f"“{got}” was already on Jamgraf Pro, so nothing new "
+                         "was created there.")}
+    said = _reason(resp).strip().lower()
+    if code in (404, 405) and said in ("not found", "not_found",
+                                       "method not allowed"):
+        return _err(f"{base_url} is too old to create a wiki from Jamgraf. "
+                    f"Make it on its Wikis page ({base_url}/wikis), then link "
+                    "to it.")
+    if code == 403:
+        return _err("Only an owner or admin of your workspace on Jamgraf Pro "
+                    "can create a wiki there, and this account isn't one. Ask "
+                    "one of them to create it, then link to it.")
+    if code == 400:
+        return _err(f"Jamgraf Pro wouldn't create “{remote}”: {_reason(resp)}")
+    return _refusal(resp, lk, "create") or _err("Unexpected answer.")
+
+
+def _canonical(lk: dict | None) -> dict | None:
+    """A stored link with any retired host replaced -- applied on every read,
+    so a link recorded against ``kahala.<apex>`` keeps working without a
+    rewrite of the registry and without ever following the redirect."""
+    if not lk:
+        return lk
+    return {**lk, "base_url": canonical_base(lk.get("base_url", ""))}
 
 
 # --- the operations ----------------------------------------------------------
@@ -298,10 +537,12 @@ def _push(slug: str, full: bool = False) -> dict:
                 resp = client.post(
                     url, headers=_auth(token),
                     files={"file": (f"{slug}.zip", fh, "application/zip")})
+        except httpx.ReadTimeout:
+            return _err(_unconfirmed(lk["base_url"], "no answer in time"))
         except httpx.HTTPError as exc:
             return _err(_unreachable(lk["base_url"], exc))
 
-    bad = _refusal(resp, lk, "push")
+    bad = _refusal(resp, lk, "push", uploaded=True)
     if bad:
         return bad
     summary = _json(resp)
@@ -342,12 +583,12 @@ def clone(base_url: str, remote: str, name: str = "") -> dict:
     Refuses to write into an existing wiki: ``wikis.create_wiki`` always mints a
     fresh slug, so a clone can never silently land on top of something you have.
     """
-    base_url = (base_url or "").strip().rstrip("/")
+    base_url = canonical_base(base_url)
     remote = (remote or "").strip()
     if not base_url or not remote:
         return _err("A Jamgraf Pro address and the name of the wiki there are both "
                     "needed.")
-    if not jamgrafproauth.secure_url(base_url):
+    if not _sendable(base_url):
         return _err(f"{base_url} isn't an https address. A sign-in token is "
                     "sent with every request, so this has to be https.")
     wrong = _bad_remote(remote)
@@ -445,11 +686,13 @@ def _push_incremental(slug: str, lk: dict, token: str) -> dict:
                 f"{base}/wiki-updates",
                 headers={**_auth(token), "Content-Type": "application/json"},
                 content=payload)
+    except httpx.ReadTimeout:
+        return _err(_unconfirmed(lk["base_url"], "no answer in time"))
     except httpx.HTTPError as exc:
         return _err(_unreachable(lk["base_url"], exc))
     if resp.status_code == 409:
         return _fallback(_OLD_PEER)      # version gate refused it: use the bundle
-    bad = _refusal(resp, lk, "push")
+    bad = _refusal(resp, lk, "push", uploaded=True)
     if bad:
         return bad
     return {"ok": True, "error": "", "action": "push", "mode": "incremental",
@@ -592,7 +835,7 @@ def _ready(slug: str) -> dict:
     """The link and a usable token, or a reported reason there isn't one."""
     if not wikis.exists(slug):
         return _err("There is no local wiki by that name.")
-    lk = wikis.get_link(slug)
+    lk = _canonical(wikis.get_link(slug))
     if not lk:
         return _err("This wiki isn't linked to a Jamgraf Pro wiki yet.")
     token = jamgrafproauth.access_token()
@@ -608,8 +851,13 @@ def _signed_out() -> str:
     return "You aren't signed in to Jamgraf Pro, or the sign-in has expired."
 
 
-def _refusal(resp, lk: dict, action: str, streaming: bool = False) -> dict | None:
-    """Turn a non-200 into a sentence that says what to do. None when it's fine."""
+def _refusal(resp, lk: dict, action: str, streaming: bool = False,
+             uploaded: bool = False) -> dict | None:
+    """Turn a non-200 into a sentence that says what to do. None when it's fine.
+
+    ``uploaded`` marks the request that carried the content itself, where a
+    gateway error can't be read as "nothing happened" (see `_unconfirmed`).
+    """
     code = resp.status_code
     if code == 200:
         return None
@@ -654,16 +902,25 @@ def _refusal(resp, lk: dict, action: str, streaming: bool = False) -> dict | Non
                     f"probably “{slugged}”. Forget this link and make it again "
                     "with the slug from Jamgraf Pro's Wikis page.")
         return _err(f"Jamgraf Pro said “{said}” for “{lk['remote']}” on "
-                    f"{lk['base_url']}.{hint} A push cannot create a wiki — it "
-                    "has to exist there first, and “Open Jamgraf Pro” above is where "
-                    "to make it. Jamgraf Pro also answers this way for a wiki that "
-                    "belongs to another tenant, so check which account you "
-                    "signed in as.")
+                    f"{lk['base_url']}.{hint} A push doesn't create the wiki: "
+                    "if it isn't there yet, “Create it there” above makes it "
+                    "(an older Jamgraf Pro needs it made on its Wikis page). "
+                    "Jamgraf Pro also answers this way for a wiki in another "
+                    "tenant (workspace), so check which account you signed "
+                    "in as.")
     if code == 409:
         return _err("Jamgraf Pro refused the transfer as incompatible rather than "
                     f"merging it: {_reason(resp)}. Nothing changed on either "
                     "side. This means the two ends are on different "
                     "wiki-interchange versions.")
+    if code in _GATEWAY_GAVE_UP:
+        # The load balancer's answer, not the server's: it stopped waiting or
+        # had nowhere healthy to send the request. The body is its HTML page.
+        if uploaded:
+            return _err(_unconfirmed(lk["base_url"], f"its gateway answered {code}"))
+        return _err(f"{lk['base_url']} answered {code} to the {action}: the "
+                    "server didn't respond in time or is restarting. Nothing "
+                    "changed here, and trying again is safe.")
     return _err(f"Jamgraf Pro answered {code} to the {action}: {_reason(resp)}")
 
 
@@ -698,6 +955,26 @@ def _counts(summary: dict) -> str:
     if isinstance(skipped, list) and skipped:
         bits.append(f"{len(skipped)} skipped")
     return ", ".join(bits)
+
+
+# 502 Bad Gateway, 503 Service Unavailable, 504 Gateway Timeout: what a load
+# balancer says when it gives up on the server. Google's answers 502 when its
+# backend timeout runs out, which is how a long push used to read.
+_GATEWAY_GAVE_UP = (502, 503, 504)
+
+
+def _unconfirmed(base_url: str, why: str) -> str:
+    """A push whose content was sent but whose result never came back.
+
+    Jamgraf Pro imports a push inside the request and keeps going when the
+    gateway stops waiting, so "refused" would be a false promise that nothing
+    changed there. What is true: it may have landed, sending it again is safe
+    because a push only merges, and this machine is untouched.
+    """
+    return (f"{base_url} didn't confirm the push ({why}). It may still have "
+            "landed — Jamgraf Pro finishes an import even when the reply is "
+            "lost. Pushing again is safe: a push only merges, so nothing is "
+            "duplicated or deleted. Nothing changed here.")
 
 
 def _unreachable(base_url: str, exc: Exception) -> str:

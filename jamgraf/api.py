@@ -403,6 +403,22 @@ templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["ago"] = render.time_ago
 
 
+def _neighbour_ok(slug: str) -> bool:
+    """Whether to offer ``slug`` as somewhere to go from a damaged wiki.
+
+    Only a file SQLite refused counts as broken (``health`` says so). Anything
+    else the probe raises -- "database is locked" while the startup sweeps are
+    writing to that wiki, on Windows CI -- says nothing about the file, and
+    used to take the whole recovery page down with it, leaving the bare
+    last-resort HTML. So it is offered, and opening it will say if it isn't
+    fine after all.
+    """
+    try:
+        return bool(wikis.health(slug)["ok"])
+    except Exception:
+        return True
+
+
 @app.exception_handler(db.WikiUnreadable)
 def wiki_unreadable(request: Request, exc: db.WikiUnreadable):
     """Say which wiki can't be opened, and how to get its content back.
@@ -422,7 +438,7 @@ def wiki_unreadable(request: Request, exc: db.WikiUnreadable):
             "error": "wiki_unreadable", "wiki": slug, "reason": exc.reason,
             "path": path, "detail": str(exc)})
     try:
-        others = [dict(w, **{"ok": wikis.health(w["slug"])["ok"]})
+        others = [dict(w, ok=_neighbour_ok(w["slug"]))
                   for w in wikis.list_wikis() if w["slug"] != slug]
         return templates.TemplateResponse(request, "unreadable.html", {
             "wiki": slug,
@@ -829,6 +845,9 @@ def kahala_pane(request: Request, wiki: str = "", ok: str = "", error: str = "")
     return templates.TemplateResponse(request, "jamgraf_pro.html", _ctx(
         request, ok=ok, error=error, subject=slug,
         status=jamgrafpro.status(slug), suggest=jamgrafpro.suggested_link(slug),
+        # Every local wiki, so the pane can switch which one it is linking
+        # rather than always meaning whichever wiki happened to be open (#117).
+        local_wikis=wikis.list_wikis(),
         links={w["slug"]: wikis.get_link(w["slug"]) for w in wikis.list_wikis()}))
 
 
@@ -912,10 +931,31 @@ def kahala_signout(wiki: str = Form("")):
 
 @app.post("/kahala/link")
 def kahala_link(wiki: str = Form(...), base_url: str = Form(...),
-                remote: str = Form(...)):
-    done = jamgrafpro.link(wiki, base_url, remote)
-    return _kahala_back(wiki, ok="Linked." if done["ok"] else "",
+                remote: str = Form(...), create: str = Form("")):
+    done = jamgrafpro.link(wiki, base_url, remote, create=bool(create))
+    ok = ""
+    if done["ok"]:
+        # Linking moves nothing (#101, #117), so say what does, right where the
+        # person is looking -- not only in a note further down the page.
+        ok = (f"Linked. {done.get('note', '')} Nothing has been pulled yet — "
+              "pull to bring its pages here.").replace("  ", " ")
+    return _kahala_back(wiki, ok=ok, error=done.get("error", ""))
+
+
+@app.post("/kahala/create")
+def kahala_create(wiki: str = Form(...)):
+    done = jamgrafpro.create_remote(wiki)
+    return _kahala_back(wiki, ok=done.get("note", "") if done["ok"] else "",
                         error=done.get("error", ""))
+
+
+@app.post("/kahala/remote-wikis")
+def kahala_remote_wikis(base_url: str = Form(...), confirm: str = Form("")):
+    """The picker's list (#117). POST, not GET, on purpose: the address is the
+    caller's and the request carries our bearer token, and only POSTs under
+    /kahala get the middleware's same-origin check -- a GET would let any web
+    page point the token at a host of its choosing."""
+    return JSONResponse(jamgrafpro.remote_wikis(base_url, confirmed=bool(confirm)))
 
 
 @app.post("/kahala/unlink")
