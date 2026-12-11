@@ -47,10 +47,15 @@ def test_make_planner_unknown():
 
 def test_set_table_cell():
     md = "intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\nafter"
-    assert "| A | BEE |" in edits.set_table_cell(md, 0, 0, 1, "BEE")   # header
-    assert "| 1 | TWO |" in edits.set_table_cell(md, 0, 1, 1, "TWO")   # first data row
-    assert "| X | 4 |" in edits.set_table_cell(md, 0, 2, 0, "X")       # second data row
+    [t] = edits.md_tables(md)
+    at = (t["line"], t["rev"])
+
+    def put(row, col, old, value):
+        return edits.set_table_cell(md, *at, row, col, value, old)[0]
+    assert "| A | BEE |" in put(0, 1, "B", "BEE")                        # header
+    assert "| 1 | TWO |" in put(1, 1, "2", "TWO")                        # first data row
+    assert "| X | 4 |" in put(2, 0, "3", "X")                            # second data row
     with pytest.raises(ValueError):
-        edits.set_table_cell(md, 0, 9, 0, "z")                          # row out of range
+        put(9, 0, "", "z")                                              # row out of range
     with pytest.raises(ValueError):
-        edits.set_table_cell(md, 5, 0, 0, "z")                          # no such table
+        edits.set_table_cell(md, 40, "nope", 0, 0, "z", "A")             # no such table
