@@ -1,4 +1,4 @@
-"""Secrets that must not live in a wiki file — currently the Kahala refresh token.
+"""Secrets that must not live in a wiki file — currently the Jamgraf Pro refresh token.
 
 Everything else Jamgraf remembers goes in one of two places: per-wiki rows in the
 wiki's own SQLite file, or ``app_config.json`` beside it. Neither can hold a

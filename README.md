@@ -298,7 +298,7 @@ different number in every wiki.
 
 ### Sync with Jamgraf Pro
 
-Jamgraf Pro (formerly Kahala) is the shared, server-side half of the same wiki. A
+Jamgraf Pro is the shared, server-side half of the same wiki. A
 local wiki can be **linked** to one there, then **pushed** up or **pulled** down; a
 remote wiki can be **cloned** into a new local one. It's all under *Sync with
 Jamgraf Pro* in the wiki menu.
@@ -360,7 +360,7 @@ MCP can push and pull, but can't link, clone or sign in — choosing where a wik
 gets sent is yours.
 
 Full detail, including every refusal and why redirects are never followed, in
-**[docs/kahala-sync.md](docs/kahala-sync.md)**.
+**[docs/jamgraf-pro-sync.md](docs/jamgraf-pro-sync.md)**.
 
 ## Setup
 

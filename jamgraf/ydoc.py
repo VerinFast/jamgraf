@@ -9,20 +9,20 @@ Y.Doc for every page is stored in ``page_ydoc`` and is the source of truth, whil
 rendering and RAG.
 
 Because the persisted state is a real CRDT (it accumulates history across saves
-and process restarts, keyed by state vector), it is exactly what the Kahala <->
+and process restarts, keyed by state vector), it is exactly what the Jamgraf Pro <->
 Jamgraf round-trip needs. This module wires that round-trip through the vendored,
 version-pinned ``wiki_interchange`` format:
 
 * **produce** — :func:`export_snapshot` (full Y.Doc + content-addressed image
   sidecar) and :func:`export_changelog` (updates since a peer's state vector),
-  for *import-up* to Kahala.
+  for *import-up* to Jamgraf Pro.
 * **consume** — :func:`decode_snapshot` / :func:`apply_changelog`, honouring the
   spec/Yjs version gate (an incompatible envelope raises, it never merges), for
-  *export-down* from Kahala.
+  *export-down* from Jamgraf Pro.
 
 Content-only boundary: Jamgraf is the single-owner local side. It never invents
 or requires ``tenant_id`` / ``wiki_id`` / permissions in the interchange payload
-(those are re-attached server-side by Kahala), and local RAG embeddings are
+(those are re-attached server-side by Jamgraf Pro), and local RAG embeddings are
 regenerated on import, never shipped. The vendored guards enforce this.
 
 This module sits *below* the repository chokepoint (``store``), like ``rag`` and
@@ -301,7 +301,7 @@ def _remap_image_ids(text: str, remap: dict[int, int]) -> str:
     return _IMG_REF.sub(repl, text)
 
 
-# --- Produce (export up to Kahala) -------------------------------------------
+# --- Produce (export up to Jamgraf Pro) -------------------------------------------
 
 def export_snapshot(page: dict) -> bytes:
     """Serialize a page as a wiki-interchange snapshot (Y.Doc + image sidecar)."""
@@ -320,7 +320,7 @@ def state_vector(page: dict) -> bytes:
     return wi.state_vector(canonical_doc(page))
 
 
-# --- Consume (import down from Kahala) ---------------------------------------
+# --- Consume (import down from Jamgraf Pro) ---------------------------------------
 
 class ImportedPage:
     """Decoded, content-only import payload ready to project into the store."""

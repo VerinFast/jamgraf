@@ -22,8 +22,8 @@ import re
 import httpx
 import pytest
 
-from jamgraf import appconfig, config, kahala, kahalaauth, wikis
-from tests.test_kahala_sync import (  # noqa: F401  (pytest fixtures)
+from jamgraf import appconfig, config, jamgrafpro, jamgrafproauth, wikis
+from tests.test_jamgraf_pro_sync import (  # noqa: F401  (pytest fixtures)
     _no_network_by_default, _no_real_keychain, _signed_in, http)
 
 BASE = "https://jamgraf.example"
@@ -45,11 +45,11 @@ BASE = "https://jamgraf.example"
     ("https://evil.com/kahala.verinfast.com", "https://evil.com/kahala.verinfast.com"),
 ])
 def test_only_listed_hosts_are_rewritten(given, expect):
-    assert kahala.canonical_base(given) == expect
+    assert jamgrafpro.canonical_base(given) == expect
 
 
 def test_a_link_to_a_retired_host_is_stored_under_its_successor(wiki):
-    out = kahala.link("main", "https://kahala.verinfast.com", "main")
+    out = jamgrafpro.link("main", "https://kahala.verinfast.com", "main")
     assert out["ok"], out["error"]
     assert wikis.get_link("main")["base_url"] == "https://jamgraf.verinfast.com"
 
@@ -62,10 +62,10 @@ def test_an_old_link_reaches_the_new_host_without_a_redirect(wiki, http,
     wikis.set_link("main", "https://kahala.verinfast.com", "main")
     seen = http(lambda r: httpx.Response(200, json={"pages": 0}))
 
-    kahala.push("main", full=True)
+    jamgrafpro.push("main", full=True)
     hosts = {r.url.host for r in seen}
     assert hosts == {"jamgraf.verinfast.com"}, hosts
-    assert kahala.status("main")["base_url"] == "https://jamgraf.verinfast.com"
+    assert jamgrafpro.status("main")["base_url"] == "https://jamgraf.verinfast.com"
 
 
 # --- creating the wiki there (#114) -------------------------------------------
@@ -85,7 +85,7 @@ def test_link_can_create_the_wiki_there(wiki, http, monkeypatch):
     sent = []
     http(_put_handler(201, {"wiki": "main", "created": True, "name": "Main"}, sent))
 
-    out = kahala.link("main", BASE, "main", create=True)
+    out = jamgrafpro.link("main", BASE, "main", create=True)
     assert out["ok"] and out["created"], out
     assert sent == [(f"{BASE}/api/interchange/wikis/main", {"name": "Main"})]
     assert wikis.get_link("main")["remote"] == "main"
@@ -95,7 +95,7 @@ def test_link_can_create_the_wiki_there(wiki, http, monkeypatch):
 def test_creating_one_that_exists_says_so_and_links(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     http(_put_handler(200, {"wiki": "main", "created": False}, []))
-    out = kahala.link("main", BASE, "main", create=True)
+    out = jamgrafpro.link("main", BASE, "main", create=True)
     assert out["ok"] and not out["created"]
     assert "already" in out["note"]
     lk = wikis.get_link("main")
@@ -108,7 +108,7 @@ def test_a_local_wiki_gone_mid_create_is_not_reported_linked(wiki, http,
     _signed_in(monkeypatch)
     http(_put_handler(201, {"wiki": "main", "created": True}, []))
     monkeypatch.setattr(wikis, "set_link", lambda *a: False)
-    out = kahala.link("main", BASE, "main", create=True)
+    out = jamgrafpro.link("main", BASE, "main", create=True)
     assert not out["ok"], "a link that was never stored was reported as made"
     assert "still there" in out["error"], "the created remote wiki went unmentioned"
 
@@ -118,9 +118,9 @@ def test_a_local_wiki_gone_mid_create_is_not_reported_linked(wiki, http,
 def test_a_malformed_address_is_refused_not_a_crash(wiki, http, monkeypatch, bad):
     _signed_in(monkeypatch)
     seen = http(lambda r: httpx.Response(200, json={}))
-    assert kahala.canonical_base(bad) == bad
-    for out in (kahala.link("main", bad, "main"),
-                kahala.remote_wikis(bad, confirmed=True)):
+    assert jamgrafpro.canonical_base(bad) == bad
+    for out in (jamgrafpro.link("main", bad, "main"),
+                jamgrafpro.remote_wikis(bad, confirmed=True)):
         assert not out["ok"] and "https" in out["error"]
     assert not seen
 
@@ -128,14 +128,14 @@ def test_a_malformed_address_is_refused_not_a_crash(wiki, http, monkeypatch, bad
 def test_the_server_named_slug_is_what_gets_linked(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     http(_put_handler(201, {"wiki": "main-2"}, []))
-    assert kahala.link("main", BASE, "main", create=True)["ok"]
+    assert jamgrafpro.link("main", BASE, "main", create=True)["ok"]
     assert wikis.get_link("main")["remote"] == "main-2"
 
 
 def test_a_server_named_slug_we_cannot_address_is_refused(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     http(_put_handler(201, {"wiki": "../admin"}, []))
-    out = kahala.link("main", BASE, "main", create=True)
+    out = jamgrafpro.link("main", BASE, "main", create=True)
     assert not out["ok"]
     assert wikis.get_link("main") is None
 
@@ -152,14 +152,14 @@ def test_a_refused_create_links_nothing(wiki, http, monkeypatch, code, body,
     """A link to a wiki that isn't there is the state #114 is about."""
     _signed_in(monkeypatch)
     http(lambda r: httpx.Response(code, json=body))
-    out = kahala.link("main", BASE, "main", create=True)
+    out = jamgrafpro.link("main", BASE, "main", create=True)
     assert not out["ok"] and expect in out["error"], out
     assert wikis.get_link("main") is None, "linked to a wiki that wasn't made"
 
 
 def test_creating_needs_a_sign_in_and_sends_nothing_without_one(wiki, http):
     seen = http(lambda r: httpx.Response(201, json={"wiki": "main"}))
-    out = kahala.link("main", BASE, "main", create=True)
+    out = jamgrafpro.link("main", BASE, "main", create=True)
     assert not out["ok"] and not seen
     assert wikis.get_link("main") is None
 
@@ -169,7 +169,7 @@ def test_create_remote_uses_the_existing_link(wiki, http, monkeypatch):
     wikis.set_link("main", BASE, "remote-wiki")
     sent = []
     http(_put_handler(201, {"wiki": "remote-wiki"}, sent))
-    out = kahala.create_remote("main")
+    out = jamgrafpro.create_remote("main")
     assert out["ok"] and out["created"]
     assert sent[0][0] == f"{BASE}/api/interchange/wikis/remote-wiki"
 
@@ -177,7 +177,7 @@ def test_create_remote_uses_the_existing_link(wiki, http, monkeypatch):
 def test_create_remote_refuses_an_unlinked_wiki(wiki, http, monkeypatch):
     _signed_in(monkeypatch)                # so "signed out" can't stand in for it
     seen = http(lambda r: httpx.Response(201, json={"wiki": "main"}))
-    out = kahala.create_remote("main")
+    out = jamgrafpro.create_remote("main")
     assert not out["ok"] and "isn't linked" in out["error"], out["error"]
     assert not seen, "an unlinked wiki reached the server anyway"
 
@@ -186,7 +186,7 @@ def test_a_redirect_on_create_is_reported_not_followed(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     seen = http(lambda r: httpx.Response(
         308, headers={"location": "https://elsewhere.example/x"}))
-    out = kahala.link("main", BASE, "main", create=True)
+    out = jamgrafpro.link("main", BASE, "main", create=True)
     assert not out["ok"] and "redirected" in out["error"]
     assert len(seen) == 1, "the redirect was followed"
 
@@ -209,7 +209,7 @@ def test_the_picker_lists_what_the_account_can_see(wiki, http, monkeypatch):
         ]})
 
     http(handler)
-    out = kahala.remote_wikis(BASE)
+    out = jamgrafpro.remote_wikis(BASE)
     assert out["ok"], out["error"]
     assert out["tenant"] == "verinfast", "the workspace it came from was dropped"
     assert out["wikis"] == [
@@ -221,10 +221,10 @@ def test_the_picker_lists_what_the_account_can_see(wiki, http, monkeypatch):
 def test_the_picker_refuses_http_and_signed_out_before_any_request(wiki, http,
                                                                    monkeypatch):
     seen = http(lambda r: httpx.Response(200, json={"wikis": []}))
-    out = kahala.remote_wikis(BASE, confirmed=True)       # signed out
+    out = jamgrafpro.remote_wikis(BASE, confirmed=True)       # signed out
     assert not out["ok"] and not out.get("confirm")
     _signed_in(monkeypatch)
-    assert not kahala.remote_wikis("http://jamgraf.example", confirmed=True)["ok"]
+    assert not jamgrafpro.remote_wikis("http://jamgraf.example", confirmed=True)["ok"]
     assert not seen
 
 
@@ -236,24 +236,24 @@ def test_the_picker_asks_before_sending_the_token_somewhere_new(wiki, http,
     linked to gets no request until the person presses a button naming it."""
     _signed_in(monkeypatch)
     seen = http(lambda r: httpx.Response(200, json={"wikis": []}))
-    out = kahala.remote_wikis("https://typed.example")
+    out = jamgrafpro.remote_wikis("https://typed.example")
     assert out["confirm"] and not out["ok"]
     assert "sends your sign-in token" in out["error"]
     assert not seen, "the token went to a merely typed address"
 
-    assert kahala.remote_wikis("https://typed.example", confirmed=True)["ok"]
+    assert jamgrafpro.remote_wikis("https://typed.example", confirmed=True)["ok"]
     assert len(seen) == 1
     # Known addresses need no confirmation: the default, and any linked one.
-    assert kahala.known_base(kahala.DEFAULT_BASE_URL)
-    assert kahala.known_base("https://kahala.verinfast.com")   # its old name
+    assert jamgrafpro.known_base(jamgrafpro.DEFAULT_BASE_URL)
+    assert jamgrafpro.known_base("https://kahala.verinfast.com")   # its old name
     wikis.set_link("beaconlight", "https://typed.example", "beacon")
-    assert kahala.known_base("https://typed.example/")
+    assert jamgrafpro.known_base("https://typed.example/")
 
 
 def test_an_older_server_without_the_list_says_so(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     http(lambda r: httpx.Response(404, json={"detail": "Not Found"}))
-    out = kahala.remote_wikis(BASE, confirmed=True)
+    out = jamgrafpro.remote_wikis(BASE, confirmed=True)
     assert not out["ok"] and "Type the wiki's name" in out["error"]
 
 
@@ -263,7 +263,7 @@ def test_the_picker_route_is_a_post(wiki, monkeypatch):
     from jamgraf.api import app
 
     called = []
-    monkeypatch.setattr(kahala, "remote_wikis",
+    monkeypatch.setattr(jamgrafpro, "remote_wikis",
                         lambda base, **kw: called.append((base, kw)) or {"ok": True})
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         got = client.get("/kahala/remote-wikis",
@@ -287,7 +287,7 @@ def _pane(monkeypatch, signed_in=True, wiki_slug="main"):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: signed_in)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda: signed_in)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         out = client.get(f"/kahala?wiki={wiki_slug}")
     assert out.status_code == 200
@@ -306,7 +306,7 @@ def test_the_pane_lets_you_pick_which_local_wiki(wiki, monkeypatch):
 
 def test_the_pane_defaults_the_address_and_offers_create(wiki, monkeypatch):
     html = _pane(monkeypatch)
-    assert f'value="{kahala.DEFAULT_BASE_URL}"' in html
+    assert f'value="{jamgrafpro.DEFAULT_BASE_URL}"' in html
     [box] = re.findall(r'<input type="checkbox" name="create"[^>]*>', html)
     assert "disabled" not in box, "signed in, and the create option is unusable"
     assert "kahala.example.com" not in html, "the old placeholder is back"
@@ -357,7 +357,7 @@ def _config(monkeypatch, **values):
 
 def test_the_default_issuer_is_the_canonical_realm(monkeypatch):
     _config(monkeypatch)
-    assert kahalaauth.issuer() == \
+    assert jamgrafproauth.issuer() == \
         "https://delegate.verinfast.com/kc/realms/good-place"
 
 
@@ -366,7 +366,7 @@ def test_a_sign_in_under_the_old_default_is_moved_not_lost(monkeypatch,
     _config(monkeypatch)
     vault = _no_real_keychain
     vault[_OLD] = "refresh-from-before"
-    assert kahalaauth.signed_in(), "upgrading signed everybody out"
+    assert jamgrafproauth.signed_in(), "upgrading signed everybody out"
     assert vault.get(_NEW) == "refresh-from-before"
     assert _OLD not in vault, "the old entry was copied, not moved"
 
@@ -377,7 +377,7 @@ def test_a_failed_move_keeps_the_old_entry(monkeypatch, _no_real_keychain):
     _config(monkeypatch)
     _no_real_keychain[_OLD] = "refresh-from-before"
     monkeypatch.setattr(secretstore, "set_secret", lambda a, s: False)
-    assert kahalaauth.signed_in()
+    assert jamgrafproauth.signed_in()
     assert _no_real_keychain[_OLD] == "refresh-from-before"
 
 
@@ -388,8 +388,8 @@ def test_sign_out_removes_the_old_entry_too(monkeypatch, _no_real_keychain):
     _config(monkeypatch)
     _no_real_keychain[_OLD] = "refresh-from-before"
     monkeypatch.setattr(secretstore, "set_secret", lambda a, s: False)
-    kahalaauth.sign_out()
-    assert not kahalaauth.signed_in()
+    jamgrafproauth.sign_out()
+    assert not jamgrafproauth.signed_in()
     assert _OLD not in _no_real_keychain
 
 
@@ -407,7 +407,7 @@ def test_a_sign_out_during_the_move_is_not_undone_by_it(monkeypatch,
     blocked = []
 
     def slow_set(acct, secret):
-        t = threading.Thread(target=kahalaauth.sign_out)
+        t = threading.Thread(target=jamgrafproauth.sign_out)
         t.start()
         t.join(timeout=0.3)
         blocked.append(t.is_alive())     # sign-out must wait for the move
@@ -416,7 +416,7 @@ def test_a_sign_out_during_the_move_is_not_undone_by_it(monkeypatch,
         return True
 
     monkeypatch.setattr(secretstore, "set_secret", slow_set)
-    kahalaauth.signed_in()
+    jamgrafproauth.signed_in()
     slow_set.thread.join(timeout=5)
     assert blocked == [True], "sign-out ran in the middle of the move"
     assert _NEW not in vault and _OLD not in vault, \
@@ -427,7 +427,7 @@ def test_a_chosen_issuer_never_borrows_another_realms_token(monkeypatch,
                                                            _no_real_keychain):
     _config(monkeypatch, kahala_issuer="https://sso.example/realms/other")
     _no_real_keychain[_OLD] = "refresh-from-before"
-    assert not kahalaauth.signed_in()
+    assert not jamgrafproauth.signed_in()
     assert _no_real_keychain[_OLD] == "refresh-from-before"
 
 
