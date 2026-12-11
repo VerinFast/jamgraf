@@ -11,14 +11,22 @@ snapshot is a complete copy of the wiki's content.
 
 Layout:  <data>/backups/<YYYY-MM-DD_HHMM>/<wiki-slug>.db
 A snapshot directory is written in full or not at all — a partial run is removed
-rather than left to look like a good backup.
+rather than left to look like a good backup. It is also built **out of sight**,
+in a hidden ``.<stamp>.<pid>.<run>.partial`` folder moved into place once every
+wiki has landed: the app reads this folder while a backup runs (the restore hint on the
+"can't be read" page, Settings), and a snapshot built in its final place was
+visible half-made — a ``.db`` for a damaged wiki that was about to be deleted,
+which is a restore pointer to nothing, and a listing that tripped over it.
 """
 from __future__ import annotations
 
 import datetime
+import os
 import shutil
 import sys
 import threading
+import time
+import uuid
 
 from . import appconfig, config, db, wikis
 
@@ -54,20 +62,24 @@ def interval_hours() -> int:
         return DEFAULT_INTERVAL_HOURS
 
 
+def _snapshots() -> list:
+    """Finished snapshot folders, newest first: never a staging folder."""
+    return [d for d in sorted(_root().glob("*"), reverse=True)
+            if d.is_dir() and not d.name.startswith(".")]
+
+
 def list_backups() -> list[dict]:
     """Newest first: {name, when, wikis, bytes}.
 
-    A run can be writing while this reads: it creates ``<slug>.db`` and then
-    removes it again for a wiki it has to skip, or removes the whole directory
-    when nothing could be saved. So a file the glob just returned may already
-    be gone, and it is left out rather than raised. The page that reports a
-    damaged wiki calls this at startup, exactly while the first run is
-    skipping that wiki, and a raise here put up the bare fallback page instead.
+    Read while a backup may be running. A run builds out of sight and is never
+    listed (`_snapshots`), but rotation removes old snapshots and a same-minute
+    rerun replaces files in place, so a file the glob just returned may already
+    be gone: it is left out rather than raised. The page that reports a damaged
+    wiki calls this at startup, exactly while the first run is going, and a
+    raise here put up the bare fallback page instead.
     """
     out = []
-    for d in sorted(_root().glob("*"), reverse=True):
-        if not d.is_dir():
-            continue
+    for d in _snapshots():
         files, size = [], 0
         for f in d.glob("*.db"):
             try:
@@ -123,22 +135,34 @@ def due() -> bool:
     return age >= datetime.timedelta(hours=interval_hours())
 
 
+STALE_PARTIAL_SECONDS = 6 * 3600   # far longer than any run; a crash's leftovers
+
+
 def run_backup() -> dict:
-    """Snapshot every wiki. Returns {ok, name, wikis, skipped, error?}. Never raises.
+    """Snapshot every wiki. Returns {ok, name, wikis, skipped, busy, error?}. Never raises.
 
     A wiki whose file SQLite cannot read is **skipped**, not fatal: this used to
     abort the whole run and delete the directory, so one damaged file meant no
     snapshot at all — for any wiki — on exactly the day one was needed (#71).
     Nothing is written for the damaged wiki, because a file that cannot be read
     cannot be copied, and half a database that looks like a good backup is worse
-    than an absent one.
+    than an absent one. A wiki that stayed **locked** past the busy timeout is
+    left out the same way and listed under ``busy``: it is not damaged, and the
+    next run will very likely take it, but it must not cost the other wikis
+    theirs.
+
+    Each run stages in a folder of its own, named for this process and run, so
+    two runs — two processes sharing a data folder, or two in one minute — never
+    write into each other's.
     """
     with _lock:
         stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
-        dest = _root() / stamp
+        final = _root() / stamp
+        dest = _root() / f".{stamp}.{os.getpid()}.{uuid.uuid4().hex[:8]}.partial"
         try:
-            dest.mkdir(parents=True, exist_ok=True)
-            done, skipped = [], []
+            _sweep_stale_partials()
+            dest.mkdir(parents=True)
+            done, skipped, busy = [], [], []
             for w in wikis.list_wikis():
                 slug = w["slug"]
                 src = wikis.db_path(slug)
@@ -147,20 +171,26 @@ def run_backup() -> dict:
                 try:
                     db.backup_db(str(src), str(dest / f"{slug}.db"))
                 except Exception as exc:
-                    if db.unreadable_reason(exc) is None:
+                    if db.busy_reason(exc) is not None:
+                        into, what = busy, "locked"
+                    elif db.unreadable_reason(exc) is not None:
+                        into, what = skipped, "unreadable"
+                    else:
                         raise
                     (dest / f"{slug}.db").unlink(missing_ok=True)
-                    skipped.append(slug)
-                    print(f"[jamgraf] backup skipped unreadable wiki '{slug}': {exc}",
+                    into.append(slug)
+                    print(f"[jamgraf] backup skipped {what} wiki '{slug}': {exc}",
                           file=sys.stderr)
                     continue
                 done.append(slug)
             if not done:
                 shutil.rmtree(dest, ignore_errors=True)
                 return {"ok": False, "error": "no wiki databases to back up",
-                        "skipped": skipped}
+                        "skipped": skipped, "busy": busy}
+            _publish(dest, final)
             _rotate()
-            return {"ok": True, "name": stamp, "wikis": done, "skipped": skipped}
+            return {"ok": True, "name": stamp, "wikis": done, "skipped": skipped,
+                    "busy": busy}
         except Exception as exc:
             # Never leave a half-written snapshot looking like a good one.
             shutil.rmtree(dest, ignore_errors=True)
@@ -168,8 +198,52 @@ def run_backup() -> dict:
             return {"ok": False, "error": str(exc)}
 
 
+def _sweep_stale_partials() -> None:
+    """Remove staging folders a crashed run left behind.
+
+    Staging names are unique per run, so nothing ever reuses one, and without
+    this a run killed mid-copy leaves a full set of databases on disk forever.
+    Only folders untouched for hours go: another process may be mid-run in a
+    younger one.
+    """
+    cutoff = time.time() - STALE_PARTIAL_SECONDS
+    for d in _root().glob(".*.partial"):
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+        except FileNotFoundError:
+            continue
+
+
+def _publish(staged, final) -> None:
+    """Move a finished snapshot into place under its timestamp.
+
+    The first run in a minute renames its folder into place whole. A later run
+    in the same minute — or another process's — **merges** into it a file at a
+    time, each an atomic replace: a wiki this run copied gets the newer copy,
+    and a wiki it skipped (damaged or locked this time) keeps the one already
+    there. Replacing the folder outright threw that copy away, which could be
+    the last good backup of the very wiki that has just become unreadable.
+
+    No step leaves the snapshot out of view either. Stepping the old folder
+    aside to make room meant a crash between the two renames hid it from every
+    listing until someone found it by hand.
+    """
+    if not final.exists():
+        try:
+            staged.rename(final)
+            return
+        except OSError:
+            if not final.exists():
+                raise
+            # Another run published this minute first: merge into theirs.
+    for f in staged.glob("*.db"):
+        os.replace(f, final / f.name)
+    shutil.rmtree(staged, ignore_errors=True)
+
+
 def _rotate() -> int:
-    dirs = [d for d in sorted(_root().glob("*"), reverse=True) if d.is_dir()]
+    dirs = _snapshots()
     removed = 0
     for d in dirs[keep():]:
         shutil.rmtree(d, ignore_errors=True)

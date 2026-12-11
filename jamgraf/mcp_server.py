@@ -278,6 +278,9 @@ def switch_wiki(slug: str) -> dict:
     # The file is never touched: it is the human's data, damaged, and possibly
     # recoverable from a backup — which is theirs to do, not this server's.
     state = wikis.health(slug)
+    if state.get("busy"):
+        return {"error": f"wiki '{slug}' is busy: {state['reason']}",
+                "wiki": slug, "retry": True}
     if not state["ok"]:
         return {"error": f"wiki '{slug}' can't be read: {state['reason']}",
                 "wiki": slug, "path": state["path"],

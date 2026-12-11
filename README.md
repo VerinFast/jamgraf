@@ -161,7 +161,9 @@ Jamgraf backs itself up **automatically, on by default**: every 24 hours it take
 a consistent snapshot of *every* wiki (SQLite's online backup API, so it's safe
 mid-write) and keeps the last 7. They land in
 `<data>/backups/<YYYY-MM-DD_HHMM>/<slug>.db`; the schedule, the count, and a
-**Back up now** button are in Settings → Backups.
+**Back up now** button are in Settings → Backups. A folder appears only once
+its snapshot is complete — a run in progress builds in a hidden folder beside
+them — so any dated folder you find there is safe to restore from.
 
 **To restore:** quit Jamgraf, then **Manage wikis → Open** on a `.db` from a
 backup folder. It opens as a *separate* wiki, so you can compare before replacing
@@ -180,7 +182,9 @@ lists it as *can't be read*, with the reason, the backups folder, and the steps
 to open a snapshot; visiting one of its pages explains the same thing instead of
 showing an error. Nothing is deleted, rewritten or "repaired" — the damaged file
 is your data, and it may still be recoverable. The scheduled backup skips it and
-still snapshots everything else.
+still snapshots everything else. A wiki that is only *busy* for a moment — its
+file locked while something else opens it — says that instead, and is fine on
+the next reload.
 
 What survives a crash, a corrupt file, a failed import or a bad edit — and what
 doesn't — is audited end to end, with the experiments that established each

@@ -52,8 +52,13 @@ two in parity (same substance, different voice) whenever you change either.
   treats exit 0 as a claim rather than proof. Sits below `capabilities`.
 - `jamgraf/backups.py` — scheduled local snapshots of **every** wiki, on by
   default, taken with SQLite's online backup API (never a file copy of a live WAL
-  database) and written whole-or-not-at-all. A wiki whose file cannot be read is
-  skipped and reported (`skipped`), never fatal to the run. Same disk as the
+  database) and written whole-or-not-at-all — **out of sight**, in a hidden
+  staging folder unique to the run and moved into place when complete, because
+  the app lists backups while one runs (the restore hint on the "can't be read"
+  page) and a snapshot built in place was visible half-made. A second run in
+  the same minute **merges** file by file, so a wiki it had to skip keeps its
+  earlier copy. A wiki whose file cannot
+  be read is skipped and reported (`skipped`), never fatal to the run. Same disk as the
   wikis, so it is insurance against corruption and mistakes, not against losing
   the machine — see `docs/data-safety.md`.
 - `jamgraf/calendarfeed.py` — subscribed **iCalendar feeds**: fetch, RRULE/EXDATE/
@@ -194,7 +199,15 @@ two in parity (same substance, different voice) whenever you change either.
    a Finder-launched app has no console); and the file is **never touched** — no
    delete, truncate, rename or in-place repair, because it is the user's data and
    may be recoverable. `backups.run_backup` skips it and snapshots the rest.
-   `tests/test_data_safety.py` guards all of it, on both backends.
+   **Locked is not damaged**: SQLite refuses a lock at once, busy timeout or
+   not, where waiting could deadlock (two connections opening a WAL file while
+   one recovers it), so `db.busy_reason` is a second narrow judgement beside
+   `unreadable_reason`, and `health`/`stats` report it as `busy` — "reload in a
+   moment", never "can't be read" — rather than 500 the recovery page; any
+   other route meeting a lock gets a busy 503 that retries itself
+   (`api._wiki_busy`), and the backup leaves a locked wiki out under `busy`.
+   `tests/test_data_safety.py` and `tests/test_backup_race.py` guard all of it,
+   on both backends.
    **Schema setup belongs to the connection, not to the process.** Handles are
    cached per (thread, wiki) but setup used to be memoised process-wide, so any
    connection after the first skipped it. That is invisible while a file stays

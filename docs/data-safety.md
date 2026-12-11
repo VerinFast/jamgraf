@@ -274,7 +274,35 @@ Four things carry it, and each is deliberately narrow:
 The scheduled backup used to abort the entire run — and delete the directory —
 when any wiki failed to copy, so one damaged file meant no snapshot for *any*
 wiki on the day one was most needed. It now skips that wiki and reports it in
-`skipped`.
+`skipped`. A wiki still **locked** after the busy timeout is left out the same
+way and named in `busy`, so a moment's contention never costs the other wikis
+their snapshot.
+
+### Locked is not damaged
+
+SQLite normally waits out a lock (the busy timeout is 5s), but it refuses at
+once where waiting could deadlock — two connections opening a WAL file while
+one of them recovers it, which is exactly what the startup backup and the first
+request do to a damaged wiki. That error is contention, and calling it damage
+would tell someone a healthy wiki is broken, so it has its own narrow
+judgement:
+
+* **`db.busy_reason(exc)`** — apsw's `BusyError`/`LockedError`, or a stdlib
+  `OperationalError` whose SQLite code is `SQLITE_BUSY`/`SQLITE_LOCKED` (or,
+  without a code, says "database / table / schema is locked"). Anything else
+  stays loud.
+* **`wikis.health`/`stats` report `busy`**, so *Manage wikis* renders and says
+  "reload in a moment"; the page header shows a busy notice, not the damage
+  banner; `/info` shows no counts rather than zeros it never took; and the
+  recovery page keeps a busy wiki switchable.
+* **Any other route** that meets a lock mid-request gets a 503 saying the wiki
+  is busy, with `Retry-After` and a page that reloads itself — `/api/*` gets
+  `{"error": "wiki_busy", "retry": true}` — never a 500 and never "can't be
+  read". `switch_wiki` tells an agent to retry.
+
+The MCP tools other than `switch_wiki` are not covered: a lock there surfaces
+as the tool's error, which an agent can retry. `tests/test_backup_race.py`
+pins each of these.
 
 Known limit, accepted: **Settings is a per-wiki page**, so while a damaged wiki
 is the active one, `/settings` answers with the same 503 explanation rather than
@@ -321,6 +349,20 @@ BLOBs, so a database snapshot is a complete copy.
 * **Landing at `<data>/backups/<YYYY-MM-DD_HHMM>/<slug>.db`.**
 * Written in full or not at all — a failed run removes its directory rather than
   leaving a partial snapshot that looks like a good one.
+* **Built out of sight.** A run writes into a hidden staging folder of its own
+  (`.<stamp>.<pid>.<run>.partial`, so two processes sharing a data folder never
+  write into each other's) and moves it into place once every wiki has landed.
+  A second run in the same minute **merges** into the first a file at a time:
+  a wiki it copied gets the newer copy, and a wiki it skipped keeps the one
+  already there — which may be the last good backup of the wiki that has just
+  become unreadable. A staging folder a crash left behind is swept once it is
+  six hours old. The first backup runs at startup, beside the first requests, and
+  the page that reports a damaged wiki lists backups to say where to restore
+  from — so a snapshot built in its final folder was visible half-made,
+  including a `.db` written for the damaged wiki and deleted a moment later,
+  and the listing fell over on it. `list_backups` also skips a file that goes
+  between being listed and measured, since rotation removes old snapshots
+  while it reads. `tests/test_backup_race.py` pins both.
 
 Confirmed on the developer's real install: seven snapshot directories, newest
 from the previous day, 132MB of them. The gaps between dates are real and

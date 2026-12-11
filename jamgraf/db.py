@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import re
 import sys
 import threading
 import weakref
@@ -222,6 +223,46 @@ def unreadable_reason(exc: BaseException) -> Optional[str]:
     if "disk i/o error" in low:
         return "the disk reported an I/O error reading the file"
     return f"SQLite could not read the file ({exc})"
+
+
+BUSY_REASON = ("another part of the app is using this wiki's file right now; "
+               "reload in a moment")
+
+
+def busy_reason(exc: BaseException) -> Optional[str]:
+    """A plain reason if `exc` is SQLite saying the file is locked, else None.
+
+    Contention, not damage, so it is never a `WikiUnreadable`: nothing is wrong
+    with the file and the next attempt will very likely open it. The busy
+    timeout normally hides this, but SQLite refuses at once rather than wait
+    where waiting could deadlock — two connections opening a WAL file at the
+    same moment, one of them recovering it — and the pages that report on
+    every wiki (*Manage wikis* above all) must say "busy" rather than 500.
+    """
+    if _HAS_APSW and isinstance(exc, apsw.Error):
+        return BUSY_REASON if type(exc).__name__ in ("BusyError", "LockedError") else None
+    if isinstance(exc, sqlite3.OperationalError):
+        # SQLite's own code where the stdlib passes it on (SQLITE_BUSY = 5,
+        # SQLITE_LOCKED = 6; extended codes keep the primary in the low byte),
+        # else its messages: "database is locked", and "database table is
+        # locked" / "database schema is locked" for the LOCKED family.
+        code = getattr(exc, "sqlite_errorcode", None)
+        if code is not None:
+            return BUSY_REASON if code & 0xFF in (5, 6) else None
+        if re.match(r"database (?:table |schema )?is locked", str(exc).lower()):
+            return BUSY_REASON
+    return None
+
+
+def busy_errors() -> tuple:
+    """The exception types a lock can arrive as, for a handler to register.
+
+    Wider than what is busy (an OperationalError is usually something else),
+    so whoever catches these asks `busy_reason` before treating one as a lock.
+    """
+    if _HAS_APSW:
+        return (apsw.BusyError, apsw.LockedError, sqlite3.OperationalError)
+    return (sqlite3.OperationalError,)
 
 
 def _as_unreadable(exc: BaseException, wiki: str) -> WikiUnreadable:
@@ -1111,6 +1152,10 @@ def backup_db(src_path: str, dest_path: str) -> None:
     if _HAS_APSW:
         src = apsw.Connection(src_path)
         dest = apsw.Connection(dest_path)
+        # The stdlib branch gets sqlite3's 5s default; apsw's is 0, which turned
+        # any write in progress on the source into an instant BusyError.
+        src.set_busy_timeout(5000)
+        dest.set_busy_timeout(5000)
         try:
             with dest.backup("main", src, "main") as b:
                 b.step()  # copy all pages

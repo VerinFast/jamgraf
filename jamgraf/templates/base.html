@@ -231,6 +231,11 @@
             <a href="/wikis">open a backup from Manage wikis</a>.
           </div>
         {% endif %}
+        {% if wiki_busy %}
+          <div class="banner">
+            <strong>“{{ current_wiki_name }}” is busy.</strong> {{ wiki_busy }}.
+          </div>
+        {% endif %}
         {% block content %}{% endblock %}
       </div>
     </main>
