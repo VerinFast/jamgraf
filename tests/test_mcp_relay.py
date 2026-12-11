@@ -31,7 +31,7 @@ from jamgraf import mcprelay
 ROOT = Path(__file__).resolve().parent.parent
 
 FAKE_SERVER = r'''
-import json, os, sys, time
+import json, os, sys, threading, time
 version = open(os.environ["FAKE_VERSION_FILE"]).read().strip()
 if version == "broken":
     sys.exit(3)
@@ -40,21 +40,31 @@ modern = os.environ.get("FAKE_MODERN") == "1"
 pid = os.getpid()
 inited = modern
 listens = []
+out = threading.Lock()
 
 def note(text):
     log.write(f"{pid} {version} {text}\n"); log.flush()
 
 def send(m):
-    sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+    with out:
+        sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+
+def ask_later(secs):
+    time.sleep(secs)
+    send({"jsonrpc": "2.0", "id": "late", "method": "roots/list", "params": {}})
 
 for line in sys.stdin:
     m = json.loads(line)
     meth, mid = m.get("method"), m.get("id")
     note(f"got {meth or 'response'} {json.dumps(mid)}")
+    if meth is None:
+        note(f"answered {json.dumps(mid)} {json.dumps(m.get('result'))}")
+        continue
     if meth == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": "2025-06-18",
-            "capabilities": {"tools": {"listChanged": True}},
+            "capabilities": {"tools": {"listChanged": True},
+                             "prompts": {"listChanged": False}},
             "serverInfo": {"name": "fake", "version": version}}})
         continue
     if meth == "notifications/initialized":
@@ -68,24 +78,38 @@ for line in sys.stdin:
         continue
     if meth == "subscriptions/listen":
         listens.append(mid)
+        if os.environ.get("FAKE_SLOW_ACK") == "1" and version == "1":
+            continue    # never acknowledges: the client is still waiting
+        wanted = m["params"]["notifications"]
         send({"jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
               "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": mid},
-                         "notifications": m["params"]["notifications"]}})
+                         "notifications": {k: v for k, v in wanted.items()
+                                           if k == "toolsListChanged"}}})
         continue
     if meth == "whoami":
         send({"jsonrpc": "2.0", "id": mid, "result": {"pid": pid, "version": version}})
     elif meth == "slow":
         time.sleep(m["params"]["secs"])
         send({"jsonrpc": "2.0", "id": mid, "result": {"pid": pid, "version": version}})
+    elif meth == "silent":
+        pass        # never answers, as a request the client cancels may not
     elif meth == "crash":
         os._exit(1)
+    elif meth == "ask_later":
+        threading.Thread(target=ask_later, args=(m["params"]["secs"],)).start()
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif meth == "ask":
         send({"jsonrpc": "2.0", "id": "srv-1", "method": "sampling/createMessage",
               "params": {}})
-        answer = json.loads(sys.stdin.readline())
-        note(f"answered {json.dumps(answer.get('result'))}")
+        while True:     # wait for the answer; a crash request is honoured
+            nxt = json.loads(sys.stdin.readline())
+            if nxt.get("method") == "crash":
+                os._exit(1)
+            if nxt.get("method") is None:
+                break
+        note(f"answered {json.dumps(nxt.get('id'))} {json.dumps(nxt.get('result'))}")
         send({"jsonrpc": "2.0", "id": mid,
-              "result": {"answer": answer.get("result"), "version": version}})
+              "result": {"answer": nxt.get("result"), "version": version}})
 
 # Shutting down gracefully: a real server ends its listen streams.
 for lid in listens:
@@ -107,8 +131,9 @@ def fingerprint():
 
 argv = json.loads(os.environ["RELAY_CHILD_ARGV"])
 relay = mcprelay.Relay(argv, dict(os.environ), fingerprint=fingerprint,
-                       settle=0.2, check_every=0.0, init_timeout=60,
-                       stop_timeout=10)
+                       snapshot=fingerprint,
+                       settle=float(os.environ.get("RELAY_SETTLE", "0.2")),
+                       init_timeout=60, stop_timeout=10)
 before = set(sys.modules)
 code = relay.run()
 pathlib.Path(os.environ["RELAY_IMPORTS"]).write_text(
@@ -154,8 +179,14 @@ class Client:
         return self.reply(rid, timeout)
 
     def reply(self, rid, timeout: float = 30) -> dict:
-        return self.wait_for(lambda m: m.get("id") == rid and "method" not in m,
-                             timeout)
+        def answers(m):
+            return m.get("id") == rid and "method" not in m
+        # Replies to concurrent requests arrive in any order; one that came in
+        # while we waited for another is already here.
+        for m in self.seen:
+            if answers(m):
+                return m
+        return self.wait_for(answers, timeout)
 
     def handshake(self) -> dict:
         r = self.call(0, "initialize", {"protocolVersion": "2025-06-18",
@@ -186,8 +217,8 @@ def fake(tmp_path):
     imports = tmp_path / "imports.json"
     started = []
 
-    def start(modern: bool = False, child=None, extra_env=None) -> Client:
-        env = dict(extra_env or os.environ,
+    def start(modern: bool = False, child=None, extra_env=None, **more) -> Client:
+        env = dict(extra_env or os.environ, **more,
                    PYTHONPATH=str(ROOT),
                    FAKE_VERSION_FILE=str(version),
                    FAKE_LOG=str(log),
@@ -207,6 +238,14 @@ def fake(tmp_path):
     k.start = start
     k.upgrade = lambda v: version.write_text(v)
     k.log = lambda: log.read_text().splitlines()
+
+    def wait_for_log(text: str, timeout: float = 30) -> None:
+        deadline = time.monotonic() + timeout
+        while text not in log.read_text():
+            assert time.monotonic() < deadline, f"the server never logged {text!r}"
+            time.sleep(0.02)
+
+    k.wait_for_log = wait_for_log
     k.imports = lambda: json.loads(imports.read_text())
     k.data = tmp_path
     yield k
@@ -268,6 +307,8 @@ def test_an_upgrade_is_picked_up_at_the_next_call(fake):
     assert [m for m in c.seen if m.get("id") == "jamgraf-relay-1"] == [], (
         "the replayed handshake's reply reached a client that never sent it")
     assert len(c.notifications("notifications/tools/list_changed")) == 1
+    assert c.notifications("notifications/prompts/list_changed") == [], (
+        "announced a change the server said it would never announce")
     assert c.hang_up() == 0
 
 
@@ -278,7 +319,7 @@ def test_a_call_in_flight_is_never_cut_off_by_an_upgrade(fake):
     c = fake.start()
     c.handshake()
     c.send({"id": 10, "method": "slow", "params": {"secs": 1.0}})
-    time.sleep(0.3)
+    fake.wait_for_log("got slow 10")       # it is in flight, not merely sent
     fake.upgrade("2")
     c.send({"id": 11, "method": "whoami", "params": {}})
 
@@ -299,11 +340,44 @@ def test_a_request_from_the_server_holds_the_old_server_until_answered(fake):
     c.handshake()
     c.send({"id": 20, "method": "ask", "params": {}})
     asked = c.wait_for(lambda m: m.get("method") == "sampling/createMessage")
+    assert asked["id"] != "srv-1", "the server's own id reached the client"
     fake.upgrade("2")
     c.send({"id": asked["id"], "result": {"text": "yes"}})
     done = c.reply(20)["result"]
     assert done == {"answer": {"text": "yes"}, "version": "1"}
+    assert 'answered "srv-1" {"text": "yes"}' in " ".join(fake.log()), (
+        "the answer reached the server under the relay's id, not its own")
     assert c.call(21, "whoami")["result"]["version"] == "2"
+    assert c.hang_up() == 0
+
+
+def test_a_request_the_server_makes_while_an_install_settles_holds_the_restart(fake):
+    """Waiting for an install to settle takes seconds. A request the server
+    makes in that time is in flight too, so the decision is taken again after
+    the wait rather than on what was true before it."""
+    c = fake.start(RELAY_SETTLE="1.0")
+    c.handshake()
+    c.call(1, "ask_later", {"secs": 0.4})
+    fake.upgrade("2")
+    during = c.call(2, "whoami")["result"]
+    assert during["version"] == "1", "restarted with the server's request unanswered"
+    late = next(m for m in c.seen if m.get("method") == "roots/list")
+    c.send({"id": late["id"], "result": {"roots": []}})
+    fake.wait_for_log('answered "late"')
+    assert c.call(3, "whoami")["result"]["version"] == "2"
+    assert c.hang_up() == 0
+
+
+def test_a_cancelled_call_does_not_hold_off_upgrades(fake):
+    """A cancelled request may never be answered — the spec says it shouldn't
+    be. Still counting it as in flight would mean never upgrading again."""
+    c = fake.start()
+    c.handshake()
+    c.send({"id": 40, "method": "silent", "params": {}})
+    c.send({"method": "notifications/cancelled", "params": {"requestId": 40}})
+    fake.wait_for_log("got notifications/cancelled")   # both reached the old server
+    fake.upgrade("2")
+    assert c.call(41, "whoami")["result"]["version"] == "2"
     assert c.hang_up() == 0
 
 
@@ -334,6 +408,26 @@ def test_a_crash_is_reported_and_the_next_call_recovers(fake):
     again = c.call(3, "whoami")["result"]
     assert again["pid"] != first["pid"]
     assert again["version"] == "1"
+    assert c.hang_up() == 0
+
+
+def test_an_answer_for_a_crashed_server_never_reaches_its_replacement(fake):
+    """Both servers ask under the same id. The client's late answer to the one
+    that died must not be taken as the answer to its replacement's question."""
+    c = fake.start()
+    c.handshake()
+    c.send({"id": 30, "method": "ask", "params": {}})
+    first = c.wait_for(lambda m: m.get("method") == "sampling/createMessage")
+    c.send({"id": 31, "method": "crash", "params": {}})
+    assert "may or may not" in c.reply(30)["error"]["message"]
+    assert "may or may not" in c.reply(31)["error"]["message"]
+
+    c.send({"id": 32, "method": "ask", "params": {}})
+    second = c.wait_for(lambda m: m.get("method") == "sampling/createMessage")
+    assert second["id"] != first["id"]
+    c.send({"id": first["id"], "result": {"text": "stale"}})
+    c.send({"id": second["id"], "result": {"text": "fresh"}})
+    assert c.reply(32)["result"]["answer"] == {"text": "fresh"}
     assert c.hang_up() == 0
 
 
@@ -401,6 +495,34 @@ def test_an_open_listen_stream_does_not_block_an_upgrade(fake):
     assert [m for m in c.seen if m.get("id") == "L"] == [], (
         "the old server's 'stream ended' reached a client whose stream goes on")
     assert _lines_for(fake.log(), old["pid"])[-1] == "exit"
+    assert c.hang_up() == 0
+
+
+def test_a_crash_ends_open_listen_streams_with_a_notice(fake):
+    """A stream that goes quiet looks exactly like one with nothing to say, so
+    the client would never learn it should listen again."""
+    c = fake.start(modern=True)
+    _listen(c, "L")
+    assert "may or may not" in c.call(1, "crash")["error"]["message"]
+    ended = c.reply("L")
+    assert "Listen again" in ended["error"]["message"]
+    assert c.call(2, "whoami")["result"]["version"] == "1"
+    assert c.hang_up() == 0
+
+
+def test_a_stream_still_waiting_for_its_ack_gets_one_from_the_new_server(fake):
+    """Swallowing the new server's ack is right only for a stream the client
+    already has one for. A stream still waiting would never be established."""
+    c = fake.start(modern=True, FAKE_SLOW_ACK="1")
+    c.send({"id": "L", "method": "subscriptions/listen",
+            "params": {"notifications": {"toolsListChanged": True}}})
+    c.call(1, "whoami")
+    assert c.notifications("notifications/subscriptions/acknowledged") == []
+    fake.upgrade("2")
+    # The stream is re-sent before the call is forwarded, so the new server's
+    # ack is already here by the time the call's answer is.
+    assert c.call(2, "whoami")["result"]["version"] == "2"
+    assert len(c.notifications("notifications/subscriptions/acknowledged")) == 1
     assert c.hang_up() == 0
 
 
@@ -492,6 +614,51 @@ def test_a_package_fingerprint_follows_its_source_files(monkeypatch, tmp_path):
         "bytecode or a non-code file counted as an upgrade")
     (pkg / "sub" / "mod.py").write_text("y2")
     assert mcprelay.code_fingerprint() != first
+
+
+def test_a_package_fingerprint_reads_contents_not_just_timestamps(monkeypatch,
+                                                                  tmp_path):
+    pkg = tmp_path / "jamgraf"
+    pkg.mkdir()
+    mod = pkg / "mcprelay.py"
+    mod.write_text("old")
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(mcprelay, "__file__", str(mod))
+    first = mcprelay.code_fingerprint()
+    st = mod.stat()
+    mod.write_text("new")                       # same size...
+    os.utime(mod, ns=(st.st_atime_ns, st.st_mtime_ns))   # ...same mtime
+    assert mcprelay.code_fingerprint() != first
+
+
+def test_a_missing_or_empty_package_is_unreadable_not_settled(monkeypatch, tmp_path):
+    """A stable empty hash would look like an install that had finished."""
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(mcprelay, "__file__", str(tmp_path / "gone" / "mcprelay.py"))
+    assert mcprelay.code_fingerprint() is None
+    (tmp_path / "gone").mkdir()
+    assert mcprelay.code_fingerprint() is None
+
+
+def test_a_bundle_counts_as_installed_only_once_all_of_it_holds_still(monkeypatch,
+                                                                     tmp_path):
+    """The executable can land before the frameworks beside it, so settling is
+    judged on the whole bundle, not on the file that says an install began."""
+    app = tmp_path / "Jamgraf.app"
+    macos = app / "Contents" / "MacOS"
+    macos.mkdir(parents=True)
+    exe = macos / "Jamgraf"
+    exe.write_bytes(b"exe")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    before = mcprelay.install_snapshot()
+    frameworks = app / "Contents" / "Frameworks"
+    frameworks.mkdir()
+    (frameworks / "libpython.dylib").write_bytes(b"still copying")
+    assert mcprelay.install_snapshot() not in (None, before)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Nope.app" / "Contents"
+                                              / "MacOS" / "Nope"))
+    assert mcprelay.install_snapshot() is None
 
 
 def test_a_bundle_fingerprint_follows_its_executable(monkeypatch, tmp_path):

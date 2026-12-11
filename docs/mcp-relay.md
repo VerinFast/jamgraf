@@ -23,23 +23,32 @@ cheap to start, and a child per session keeps every agent's active wiki its own
 ## What it does
 
 The relay passes JSON-RPC lines between Claude and the child without changing
-them. Before forwarding a request, it asks one question: *has the installed code
-changed since this child started?*
+them. Before forwarding *every* request, it asks one question: *has the
+installed code changed since this child started?* It never skips the check
+because it asked a moment ago, since that call would then run on the old code
+after the install.
 
 - **A bundle** is replaced whole by the updater, so its executable's inode
   answers that.
-- **A package** (`pip install -U`, or a checkout after `git pull`) is compared
-  file by file over its `.py` sources.
+- **A package** (`pip install -U`, or a checkout after `git pull`) is hashed by
+  the *contents* of its `.py` sources. Matching size and mtime are not proof the
+  code is the same, and reading about 60 files takes about 2 ms.
 
-A fingerprint it can't read, such as an executable that is missing mid-swap,
-means "can't tell" and never "changed". A changed fingerprint must also hold
-still for a couple of seconds, because a bundle mid-copy is not code to start.
+A fingerprint it can't read means "can't tell" and never "changed". Examples are
+an executable that is missing mid-swap, a package directory that is missing or
+empty, or a walk that hits an error. A changed fingerprint only says an install
+*started*. The relay then waits until the whole install has held still for a
+couple of seconds. For a bundle that means every file in the `.app`, because the
+copy can land the executable well before the frameworks beside it.
 
 If the code has changed, the relay:
 
 1. waits until nothing is in flight in either direction. Claude's tool calls
    count, and so do requests the server made of Claude (sampling,
-   elicitation), because the answer has to reach the server that asked;
+   elicitation), because the answer has to reach the server that asked. It
+   checks again after the install settles, in the same step that retires the
+   child, because the server may have asked something during the wait. A
+   cancelled request stops counting, since its answer may never come;
 2. stops the child by closing its input, which is how a stdio server is told to
    exit, then terminates it if it ignores that;
 3. starts a new child from the same path (`sys.executable` is a path, not a
@@ -47,7 +56,14 @@ If the code has changed, the relay:
 4. replays Claude's `initialize` under an id of its own, swallows the reply, and
    sends `notifications/initialized`;
 5. tells Claude the tools may have changed (`notifications/tools/list_changed`),
-   so it refetches them.
+   so it refetches them. It does this only for the kinds the first server said
+   it would announce (`listChanged: true`); Jamgraf announces tools.
+
+A request the server makes of Claude carries the server's own id, and a new
+server can reuse one. So the relay passes it on under an id that names its child
+(`jamgraf-relay:<generation>:<id>`) and translates the answer back. An answer
+that arrives for a child that has since gone is dropped rather than taken as the
+answer to a newer question.
 
 ### The 2026-07-28 protocol
 
@@ -58,13 +74,17 @@ follow from that.
 - **A listen stream does not count as in flight.** If it did, a client that
   listens would never be restarted at all.
 - **The stream carries on through the new child.** The relay re-sends the
-  stream to the new child under the same id, swallows the new child's second
-  acknowledgement (Claude already has one), and drops what the old child says
+  stream to the new child under the same id and drops what the old child says
   while it shuts down. That includes "this stream ended gracefully", which is not
-  true of a stream that continues. The `list_changed` notification goes out on
-  that stream, tagged with its id, and only for the kinds the client asked for.
+  true of a stream that continues. The new child's acknowledgement is swallowed
+  only if Claude already has one; a stream still waiting for its first must get
+  it. The `list_changed` notification goes out on that stream, tagged with its
+  id, and only for the kinds the server agreed to send.
 
-A stream the client cancelled is forgotten, not revived.
+A stream the client cancelled is forgotten, not revived. A stream open when the
+child *crashes* is ended with an error saying so. A stream that goes quiet looks
+exactly like one with nothing to say, and ending it is what tells Claude to
+listen again.
 
 ## What it does not paper over
 
@@ -78,6 +98,9 @@ A stream the client cancelled is forgotten, not revived.
   *may or may not* have taken effect, because nobody knows. The next call starts
   a new child. A child that won't start is reported as such and tried again on
   the next call.
+- **New instructions.** MCP gives a server no way to hand a client new
+  instructions or capabilities mid-session. If an upgrade changes them, the
+  relay logs that, and Claude sees the new ones when it next connects.
 - **Servers started before the relay existed.** The process Claude is holding
   is the old server itself, with no relay in front of it, so it needs one
   Claude restart. That is the last time.

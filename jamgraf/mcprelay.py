@@ -23,11 +23,14 @@ Five things are load-bearing:
   that does not count is `subscriptions/listen` (protocol 2026-07-28): it is a
   stream that never answers, so counting it would mean never restarting. It is
   re-sent to the new child under the same id instead, the new child's second
-  acknowledgement is swallowed, and the stream carries a `list_changed` for
-  whatever the client asked to hear about — which is how a client on that
-  protocol learns the tools moved. On the older wire there is no stream; the
-  `initialize` handshake is what gets replayed, and `list_changed` goes out
-  bare.
+  acknowledgement is swallowed (only for a stream the client already has one
+  for), and the stream carries a `list_changed` for whatever the server agreed
+  to send on it — which is how a client on that protocol learns the tools
+  moved. On the older wire there is no stream; the `initialize` handshake is
+  what gets replayed, and `list_changed` goes out bare, for the kinds the
+  client was told at the start to expect. A request the child makes of the
+  client travels under a relay id that names its child, so a late answer to a
+  child that has gone never reaches its replacement.
 * **The relay holds no wiki.** It never opens a database: a handle held here
   would be a handle `db.file_move` cannot close (rule 14), in a process that
   outlives every upgrade.
@@ -41,8 +44,9 @@ Five things are load-bearing:
   that variable. Renamed, every relay already running would start a second
   relay instead of a server.
 * **A child that dies is reported, not hidden.** Requests it was handling get an
-  error saying the change may or may not have landed, and the next request
-  starts a new child. The active wiki is not carried across — rule 4: the agent
+  error saying the change may or may not have landed, open listen streams are
+  ended with a notice (a silent stream looks like one with nothing to say), and
+  the next request starts a new child. The active wiki is not carried across — rule 4: the agent
   is told to `switch_wiki` again, never handed a guess.
 """
 from __future__ import annotations
@@ -72,6 +76,9 @@ _CHANGED_KINDS = ("tools", "resources", "prompts")
 _LISTEN = "subscriptions/listen"
 _ACK = "notifications/subscriptions/acknowledged"
 _SUB_ID = "io.modelcontextprotocol/subscriptionId"
+_CHILD_ID = "jamgraf-relay:"    # prefix of a child's request id, as the client sees it
+_STREAM_ENDED = ("Jamgraf's MCP server stopped, so this notification stream has "
+                 "ended. Listen again to keep receiving notifications.")
 
 
 def is_child() -> bool:
@@ -98,30 +105,85 @@ def child_env() -> dict[str, str]:
     return env
 
 
+def _walk(root: Path, entry) -> str | None:
+    """Hash `entry(path, rel)` over every file under `root`, in a stable order.
+
+    Any error, or no files at all, is None: a directory that is missing or half
+    written must read as "can't tell", never as a stable — and so "settled" —
+    empty hash that would start a server on nothing.
+    """
+    if not root.is_dir():
+        return None
+    digest = hashlib.sha256()
+    seen = 0
+
+    def fail(exc):
+        raise exc
+
+    try:
+        for dirpath, dirnames, filenames in os.walk(root, onerror=fail):
+            dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+            for name in sorted(filenames):
+                path = os.path.join(dirpath, name)
+                part = entry(path, os.path.relpath(path, root))
+                if part is not None:
+                    digest.update(part)
+                    seen += 1
+    except OSError:
+        return None
+    return digest.hexdigest() if seen else None
+
+
+def _source(path: str, rel: str) -> bytes | None:
+    """A `.py` file's name and contents: a match on size and mtime is not
+    proof the code is the same, and reading ~60 files is about 2ms."""
+    if not rel.endswith(".py"):
+        return None
+    with open(path, "rb") as fh:
+        return rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest()
+
+
+def _stat(path: str, rel: str) -> bytes:
+    st = os.lstat(path)
+    return f"{rel}:{st.st_size}:{st.st_mtime_ns}\n".encode()
+
+
+def _bundle_root() -> Path:
+    """The `.app` a frozen executable lives in (`…/X.app/Contents/MacOS/X`),
+    or the folder it sits in anywhere else."""
+    here = Path(sys.executable).parent
+    return here.parent.parent if here.parent.name == "Contents" else here
+
+
 def code_fingerprint() -> str | None:
     """Identify the installed code, or None while it cannot be read.
 
-    A bundle is replaced whole, so its executable's inode is enough. A package
-    is compared file by file, which also makes a checkout pick up an edit.
-    None (mid-swap, say) means "can't tell", never "changed".
+    Cheap enough to ask before every request. A bundle is replaced whole, so its
+    executable's identity answers it; a package is hashed by content, which
+    also makes a checkout pick up an edit. None (mid-swap, say) means "can't
+    tell", never "changed".
     """
-    try:
-        if getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False):
+        try:
             st = os.stat(sys.executable)
-            return f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
-        root = Path(__file__).resolve().parent
-        digest = hashlib.sha256()
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
-            for name in sorted(filenames):
-                if name.endswith(".py"):
-                    path = os.path.join(dirpath, name)
-                    st = os.stat(path)
-                    rel = os.path.relpath(path, root)
-                    digest.update(f"{rel}:{st.st_mtime_ns}:{st.st_size}\n".encode())
-        return digest.hexdigest()
-    except OSError:
-        return None
+        except OSError:
+            return None
+        return f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
+    return _walk(Path(__file__).resolve().parent, _source)
+
+
+def install_snapshot() -> str | None:
+    """The whole install, for deciding it has finished arriving.
+
+    A changed fingerprint says an install started, not that it finished: the
+    updater's copy can land the executable well before the frameworks beside
+    it. So the relay waits until *this* — every file in the bundle — has held
+    still. A package's snapshot is its fingerprint, since that already reads
+    every source file.
+    """
+    if getattr(sys, "frozen", False):
+        return _walk(_bundle_root(), _stat)
+    return code_fingerprint()
 
 
 def _parse(line: bytes) -> dict | None:
@@ -147,19 +209,36 @@ class _Replay:
         self.result: dict | None = None
 
 
+def _relay_id(gen: int, original) -> str:
+    """The id a child's request travels under: unique across children, so an
+    answer that arrives after its child has gone can't be taken for an answer
+    to a newer child's request that happens to reuse the number."""
+    return f"{_CHILD_ID}{gen}:{json.dumps(original)}"
+
+
+def _from_relay_id(rid) -> tuple[int, object] | None:
+    if not isinstance(rid, str) or not rid.startswith(_CHILD_ID):
+        return None
+    gen, _, original = rid[len(_CHILD_ID):].partition(":")
+    try:
+        return int(gen), json.loads(original)
+    except ValueError:
+        return None
+
+
 class Relay:
     """One client session's relay. `run()` returns when the client hangs up."""
 
     def __init__(self, argv: list[str], env: dict[str, str], *,
-                 fingerprint=code_fingerprint, stdin=None, stdout=None,
-                 settle: float = 2.0, check_every: float = 1.0,
+                 fingerprint=code_fingerprint, snapshot=install_snapshot,
+                 stdin=None, stdout=None, settle: float = 2.0,
                  init_timeout: float = 120.0, stop_timeout: float = 10.0,
                  log=None):
         self._argv, self._env = argv, env
-        self._fingerprint = fingerprint
+        self._fingerprint, self._snapshot = fingerprint, snapshot
         self._in = stdin if stdin is not None else sys.stdin.buffer
         self._out = stdout if stdout is not None else sys.stdout.buffer
-        self._settle, self._check_every = settle, check_every
+        self._settle = settle
         self._init_timeout, self._stop_timeout = init_timeout, stop_timeout
         self._log = log or (lambda s: sys.stderr.write(f"jamgraf mcp relay: {s}\n"))
 
@@ -170,16 +249,17 @@ class Relay:
         self._live = False
         self._gen = 0
         self._pending_client: set[str] = set()   # our client's requests, unanswered
-        self._pending_child: set[str] = set()    # the child's requests, unanswered
+        self._pending_child: set[str] = set()    # the child's, by relay id, unanswered
         self._replay: _Replay | None = None
         self._listens: dict[str, dict] = {}      # open listen streams, by id
-        self._relistened: set[str] = set()       # their acks still to swallow
+        self._acked: dict[str, dict] = {}        # ...and what the server agreed to send
+        self._relistened: set[str] = set()       # acks the client already has
+        self._init_result: dict | None = None    # what the client was told at the start
 
         # Only the client thread touches these.
         self._child_fp: str | None = None
         self._init_msg: dict | None = None
         self._initialized = False
-        self._checked_at = 0.0
         self._seq = 0
 
     # -- the client's side ---------------------------------------------------
@@ -197,7 +277,7 @@ class Relay:
     def _from_client(self, line: bytes) -> None:
         msg = _parse(line)
         method = msg.get("method") if msg else None
-        has_id = bool(msg) and "id" in msg
+        has_id = msg is not None and "id" in msg
         is_request = method is not None and has_id
 
         if method == "initialize":
@@ -205,22 +285,22 @@ class Relay:
         elif method == "notifications/initialized":
             self._initialized = True
         elif method == "notifications/cancelled":
-            cancelled = (msg.get("params") or {}).get("requestId")
+            # The receiver of a cancel need not answer, so the request stops
+            # counting as in flight here — or it would hold off every upgrade.
+            k = _key((msg.get("params") or {}).get("requestId"))
             with self._lock:
-                self._listens.pop(_key(cancelled), None)
+                self._pending_client.discard(k)
+                self._listens.pop(k, None)
+                self._acked.pop(k, None)
 
         if msg is not None and method is None and has_id:
-            self._answer_child(msg, line)
+            self._answer_child(msg)
             return
 
+        if is_request and method != "initialize":
+            self._maybe_upgrade()
         with self._lock:
             live = self._live
-        if live and is_request and method != "initialize" and self._idle():
-            reason = self._upgraded()
-            if reason:
-                self._log(f"installed code changed; restarting the server ({reason})")
-                self._stop_child()
-                live = False
         if not live:
             if not is_request:
                 return            # nobody to tell; the replay re-sends the handshake
@@ -232,27 +312,30 @@ class Relay:
         if method == _LISTEN:
             # A stream, not a call: remembered so a new child can carry it on,
             # and never counted as in flight.
+            k = _key(msg["id"])
             with self._lock:
-                self._listens[_key(msg["id"])] = msg
-            with self._lock:
+                self._listens[k] = msg
                 proc = self._child if self._live else None
             if proc is None or not self._write(proc, line):
                 with self._lock:
-                    self._listens.pop(_key(msg["id"]), None)
+                    self._listens.pop(k, None)
                 self._reply_error(msg["id"], _DIED)
             return
 
         self._to_child(line, msg["id"] if is_request else None)
 
-    def _answer_child(self, msg: dict, line: bytes) -> None:
+    def _answer_child(self, msg: dict) -> None:
         """The client answering a request the child made."""
         k = _key(msg["id"])
         with self._lock:
-            proc = self._child if self._live else None
             mine = k in self._pending_child
             self._pending_child.discard(k)
-        if proc is not None and mine:   # else: for a child that has gone
-            self._write(proc, line)
+            proc = self._child if self._live else None
+            gen = self._gen
+        origin = _from_relay_id(msg["id"])
+        if not mine or proc is None or origin is None or origin[0] != gen:
+            return                      # for a child that has gone
+        self._write(proc, _line({**msg, "id": origin[1]}))
 
     def _to_child(self, line: bytes, request_id) -> None:
         k = _key(request_id) if request_id is not None else None
@@ -271,30 +354,51 @@ class Relay:
             if ours:
                 self._reply_error(request_id, _DIED)
 
-    def _idle(self) -> bool:
+    def _idle_locked(self) -> bool:
+        return not self._pending_client and not self._pending_child
+
+    def _maybe_upgrade(self) -> None:
+        """Restart onto new code, if there is new code and nothing is in flight.
+
+        Idleness is checked again, in the same critical section that retires
+        the child, after the install has settled — which can take seconds, and a
+        request the child makes meanwhile must not be cut off by a decision
+        taken before it existed.
+        """
         with self._lock:
-            return not self._pending_client and not self._pending_child
+            if not self._live or not self._idle_locked():
+                return
+        reason = self._upgraded()
+        if not reason:
+            return
+        with self._lock:
+            if not self._live or not self._idle_locked():
+                return                  # busy again; the next quiet request looks
+            proc = self._retire_locked()
+        self._log(f"installed code changed; restarting the server ({reason})")
+        self._finish_stop(proc)
 
     def _upgraded(self) -> str | None:
-        now = time.monotonic()
-        if now - self._checked_at < self._check_every:
-            return None
-        self._checked_at = now
+        """Checked before every request: a check skipped "because we looked a
+        moment ago" is a call served by the old code after the install."""
         seen = self._fingerprint()
         if seen is None or seen == self._child_fp:
             return None
         # Wait for the install to finish: a bundle mid-copy or a package
         # mid-pip is not code to start. Give up for now if it won't settle;
         # the next request looks again.
-        deadline = now + max(30.0, self._settle * 10)
+        snap = self._snapshot()
+        if snap is None:
+            return None
         since = time.monotonic()
+        deadline = since + max(30.0, self._settle * 10)
         while time.monotonic() < deadline:
             time.sleep(min(0.2, self._settle / 4 or 0.05))
-            again = self._fingerprint()
+            again = self._snapshot()
             if again is None:
                 return None
-            if again != seen:
-                seen, since = again, time.monotonic()
+            if again != snap:
+                snap, since = again, time.monotonic()
             elif time.monotonic() - since >= self._settle:
                 return "new install settled"
         return None
@@ -302,7 +406,7 @@ class Relay:
     # -- the child's side ----------------------------------------------------
 
     def _spawn(self, replay: bool = False) -> str | None:
-        """Start a child; with `replay`, hand it the client's handshake too.
+        """Start a child; with `replay`, hand it the client's session too.
 
         Returns None on success, else what went wrong in a few words.
         """
@@ -329,36 +433,40 @@ class Relay:
                          name=f"jamgraf-mcp-child-{gen}").start()
         if not replay:
             return None
-        caps = None
         if self._init_msg is not None:
-            error, caps = self._replay_handshake(proc, gen)
+            error = self._replay_handshake(proc, gen)
             if error:
                 return error
-        self._relisten(proc, caps)
+        self._relisten(proc)
         return None
 
-    def _relisten(self, proc: subprocess.Popen, caps: dict | None) -> None:
+    def _relisten(self, proc: subprocess.Popen) -> None:
         """Carry the client's open listen streams over to the new child, and
-        tell the client its lists may have changed."""
+        tell the client its lists may have changed — but only in ways it was
+        told to expect."""
         with self._lock:
-            listens = list(self._listens.values())
-            self._relistened = {_key(m["id"]) for m in listens}
-        for msg in listens:
+            listens = list(self._listens.items())
+            acked = {k: self._acked[k] for k, _ in listens if k in self._acked}
+            # Only a stream the client has an ack for gets the second one
+            # swallowed; one still waiting for its first must receive it.
+            self._relistened = set(acked)
+            init = self._init_result
+        for k, msg in listens:
             self._write(proc, _line(msg))
-            wanted = (msg.get("params") or {}).get("notifications") or {}
+            honoured = acked.get(k)
             for kind in _CHANGED_KINDS:
-                if wanted.get(f"{kind}ListChanged"):
+                if honoured and honoured.get(f"{kind}ListChanged"):
                     self._emit({"jsonrpc": "2.0",
                                 "method": f"notifications/{kind}/list_changed",
                                 "params": {"_meta": {_SUB_ID: msg["id"]}}})
-        if caps is not None:        # the handshake wire: no stream to tag
+        if init is not None:            # the handshake wire: no stream to tag
+            caps = init.get("capabilities") or {}
             for kind in _CHANGED_KINDS:
-                if kind in caps:
+                if (caps.get(kind) or {}).get("listChanged"):
                     self._emit({"jsonrpc": "2.0",
                                 "method": f"notifications/{kind}/list_changed"})
 
-    def _replay_handshake(self, proc: subprocess.Popen,
-                          gen: int) -> tuple[str | None, dict | None]:
+    def _replay_handshake(self, proc: subprocess.Popen, gen: int) -> str | None:
         self._seq += 1
         slot = _Replay(f"jamgraf-relay-{self._seq}", gen)
         with self._lock:
@@ -367,17 +475,25 @@ class Relay:
         answered = sent and slot.done.wait(self._init_timeout)
         with self._lock:
             self._replay = None
+            first = self._init_result
         result = (slot.result or {}).get("result") if answered else None
         if not isinstance(result, dict):
             self._log("the new server did not complete the handshake")
             self._stop_child()
-            return "it did not finish starting up", None
+            return "it did not finish starting up"
         if self._initialized:
             self._write(proc, _line({"jsonrpc": "2.0",
                                      "method": "notifications/initialized"}))
         version = (result.get("serverInfo") or {}).get("version", "?")
         self._log(f"now serving Jamgraf {version}")
-        return None, result.get("capabilities") or {}
+        if first is not None and any(result.get(f) != first.get(f)
+                                     for f in ("instructions", "capabilities")):
+            # MCP has no way to hand a client new instructions mid-session;
+            # said here so a stale contract is at least visible in the log.
+            self._log("its instructions or capabilities differ from what the "
+                      "client was given at the start of this session; the "
+                      "client sees the new ones once it reconnects")
+        return None
 
     def _pump(self, proc: subprocess.Popen, gen: int) -> None:
         for line in iter(proc.stdout.readline, b""):
@@ -389,27 +505,49 @@ class Relay:
                     # stream "ending gracefully", say) is not true of the
                     # stream, which carries on through its successor.
                     continue
-                if msg is not None and "id" in msg:
-                    slot = self._replay
-                    if (msg.get("method") is None and slot is not None
-                            and slot.gen == gen and msg["id"] == slot.rid):
-                        slot.result = msg
-                        slot.done.set()
-                        continue
-                    if msg.get("method") is None:
-                        self._pending_client.discard(_key(msg["id"]))
-                        self._listens.pop(_key(msg["id"]), None)
-                    else:
-                        self._pending_child.add(_key(msg["id"]))
-                elif msg is not None and msg.get("method") == _ACK:
-                    meta = (msg.get("params") or {}).get("_meta") or {}
-                    k = _key(meta.get(_SUB_ID))
-                    if k in self._relistened:
-                        self._relistened.discard(k)
-                        continue    # the client has this stream's ack already
-            self._emit_line(line)
+                if msg is not None:
+                    line = self._from_child_locked(msg, line, gen)
+            if line is not None:
+                self._emit_line(line)
         proc.wait()
         self._gone(gen)
+
+    def _from_child_locked(self, msg: dict, line: bytes, gen: int) -> bytes | None:
+        """Book-keeping for one line from the current child. Returns the line
+        to pass on (perhaps rewritten), or None to swallow it."""
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if "id" in msg and method is None:          # an answer
+            slot = self._replay
+            if slot is not None and slot.gen == gen and msg["id"] == slot.rid:
+                slot.result = msg
+                slot.done.set()
+                return None
+            k = _key(msg["id"])
+            self._pending_client.discard(k)
+            if self._listens.pop(k, None) is not None:
+                self._acked.pop(k, None)            # the stream has ended
+            if (self._init_result is None and self._init_msg is not None
+                    and msg["id"] == self._init_msg.get("id")):
+                self._init_result = msg.get("result") or {}
+            return line
+        if "id" in msg:                             # the child asking the client
+            rid = _relay_id(gen, msg["id"])
+            self._pending_child.add(_key(rid))
+            return _line({**msg, "id": rid})
+        if method == _ACK:
+            k = _key((params.get("_meta") or {}).get(_SUB_ID))
+            if k in self._listens:
+                self._acked[k] = params.get("notifications") or {}
+            if k in self._relistened:
+                self._relistened.discard(k)
+                return None                         # the client has this ack already
+            return line
+        if method == "notifications/cancelled" and "requestId" in params:
+            rid = _relay_id(gen, params["requestId"])
+            self._pending_child.discard(_key(rid))
+            return _line({**msg, "params": {**params, "requestId": rid}})
+        return line
 
     def _gone(self, gen: int) -> None:
         """The child's output ended. Expected after a stop; otherwise, a crash."""
@@ -418,22 +556,37 @@ class Relay:
                 return
             self._live = False
             orphans = [json.loads(k) for k in self._pending_client]
+            streams = [json.loads(k) for k in self._listens]
             self._pending_client.clear()
             self._pending_child.clear()
+            self._listens.clear()
+            self._acked.clear()
+            self._relistened.clear()
             slot = self._replay
         if slot is not None and slot.gen == gen:
             slot.done.set()
         self._log("the server exited unexpectedly")
         for request_id in orphans:
             self._reply_error(request_id, _DIED)
+        # A stream that goes quiet looks exactly like one with nothing to say.
+        # Ending it is what tells the client to listen again.
+        for request_id in streams:
+            self._reply_error(request_id, _STREAM_ENDED)
+
+    def _retire_locked(self) -> subprocess.Popen | None:
+        proc = self._child
+        self._child, self._live = None, False
+        self._gen += 1                  # its end of output is now expected
+        self._pending_client.clear()
+        self._pending_child.clear()
+        return proc
 
     def _stop_child(self) -> None:
         with self._lock:
-            proc = self._child
-            self._child, self._live = None, False
-            self._gen += 1          # its end of output is now expected
-            self._pending_client.clear()
-            self._pending_child.clear()
+            proc = self._retire_locked()
+        self._finish_stop(proc)
+
+    def _finish_stop(self, proc: subprocess.Popen | None) -> None:
         if proc is None:
             return
         try:
