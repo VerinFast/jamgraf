@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from . import (accesslog, ai, appconfig, auth, authoring, backups, bonjour,
                bugreports, calendarfeed, capabilities, chat, collab, doorman,
                config, db, debuglog, deeplink, edits, elements, embeddings,
-               help_content, imagegen, kahala, kahalaauth, pdfgen, rag, render,
+               help_content, imagegen, jamgrafpro, jamgrafproauth, pdfgen, rag, render,
                secretstore, store, structure, tunnel, updater, wikis)
 
 
@@ -339,7 +339,7 @@ class ShareAuthMiddleware:
         client = (scope.get("client") or ("", 0))[0]
         headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
 
-        # Cross-site POSTs to the Kahala routes are refused even for the owner.
+        # Cross-site POSTs to the Jamgraf Pro routes are refused even for the owner.
         # Everywhere else the app has no CSRF defence and the worst a forged
         # POST does is local damage; here a forged link+push would send the whole
         # wiki to a host the attacker names. Checked in the middleware rather
@@ -807,7 +807,7 @@ async def wikis_import(file: UploadFile):
     return resp
 
 
-# --- Kahala (issue #58) ------------------------------------------------------
+# --- Jamgraf Pro (issue #58) ------------------------------------------------------
 #
 # Routes only, per rule 1: every one of these validates its form and calls
 # `kahala`, which owns the link record, the transfer and the wording of every
@@ -826,9 +826,9 @@ def _kahala_back(wiki: str, ok: str = "", error: str = "") -> RedirectResponse:
 @app.get("/kahala", response_class=HTMLResponse)
 def kahala_pane(request: Request, wiki: str = "", ok: str = "", error: str = ""):
     slug = wiki if wikis.exists(wiki) else db.active_wiki()
-    return templates.TemplateResponse(request, "kahala.html", _ctx(
+    return templates.TemplateResponse(request, "jamgraf_pro.html", _ctx(
         request, ok=ok, error=error, subject=slug,
-        status=kahala.status(slug), suggest=kahala.suggested_link(slug),
+        status=jamgrafpro.status(slug), suggest=jamgrafpro.suggested_link(slug),
         links={w["slug"]: wikis.get_link(w["slug"]) for w in wikis.list_wikis()}))
 
 
@@ -849,7 +849,7 @@ def kahala_signin(wiki: str = "", shell: str = ""):
     """
     desktop = shell == "desktop"
     try:
-        url, _state = kahalaauth.begin(
+        url, _state = jamgrafproauth.begin(
             next_url=f"/kahala?wiki={quote(wiki)}", external=desktop)
     except ValueError as exc:
         if desktop:
@@ -868,7 +868,7 @@ def kahala_state(wiki: str = ""):
     event to react to. Rather than leave a stale "you aren't signed in" on
     screen until someone reloads, the pane asks."""
     slug = wiki if wikis.exists(wiki) else db.active_wiki()
-    return JSONResponse({"signed_in": kahala.status(slug)["signed_in"]})
+    return JSONResponse({"signed_in": jamgrafpro.status(slug)["signed_in"]})
 
 
 @app.get("/kahala/callback", response_class=HTMLResponse)
@@ -881,13 +881,13 @@ def kahala_callback(request: Request, code: str = "", state: str = "",
     at Jamgraf in a stray browser tab. They get a short page saying it worked
     instead, and the app's own window notices by polling /kahala/state.
     """
-    external = kahalaauth.is_external(state)
+    external = jamgrafproauth.is_external(state)
     if error:
         why = f"The sign-in server returned: {error_description or error}"
         return (_kahala_done_page(request, False, why) if external
                 else _kahala_back("", error=why))
 
-    done = kahalaauth.complete(code, state)
+    done = jamgrafproauth.complete(code, state)
     if external:
         return _kahala_done_page(request, done["ok"], done["error"])
     if not done["ok"]:
@@ -899,41 +899,41 @@ def _kahala_done_page(request: Request, ok: bool, why: str):
     # Through _ctx like every other page: this renders in a browser that is not
     # the app's window, and a bare context would drop the chrome base.html needs.
     return templates.TemplateResponse(
-        request, "kahala_done.html",
+        request, "jamgraf_pro_done.html",
         _ctx(request, signed_in=ok, why=why,
              store_name=secretstore.store_name()))
 
 
 @app.post("/kahala/signout")
 def kahala_signout(wiki: str = Form("")):
-    kahalaauth.sign_out()
+    jamgrafproauth.sign_out()
     return _kahala_back(wiki, ok="Signed out. Your wikis are untouched.")
 
 
 @app.post("/kahala/link")
 def kahala_link(wiki: str = Form(...), base_url: str = Form(...),
                 remote: str = Form(...)):
-    done = kahala.link(wiki, base_url, remote)
+    done = jamgrafpro.link(wiki, base_url, remote)
     return _kahala_back(wiki, ok="Linked." if done["ok"] else "",
                         error=done.get("error", ""))
 
 
 @app.post("/kahala/unlink")
 def kahala_unlink(wiki: str = Form(...)):
-    kahala.unlink(wiki)
+    jamgrafpro.unlink(wiki)
     return _kahala_back(wiki, ok="Link forgotten. Nothing was deleted.")
 
 
 @app.post("/kahala/push")
 def kahala_push(wiki: str = Form(...), full: str = Form("")):
-    done = kahala.push(wiki, full=bool(full))
+    done = jamgrafpro.push(wiki, full=bool(full))
     return _kahala_back(wiki, error=done.get("error", ""),
                         ok=_kahala_done(done, "Pushed"))
 
 
 @app.post("/kahala/pull")
 def kahala_pull(wiki: str = Form(...), full: str = Form("")):
-    done = kahala.pull(wiki, full=bool(full))
+    done = jamgrafpro.pull(wiki, full=bool(full))
     return _kahala_back(wiki, error=done.get("error", ""),
                         ok=_kahala_done(done, "Pulled"))
 
@@ -941,7 +941,7 @@ def kahala_pull(wiki: str = Form(...), full: str = Form("")):
 @app.post("/kahala/clone")
 def kahala_clone(base_url: str = Form(...), remote: str = Form(...),
                  name: str = Form("")):
-    done = kahala.clone(base_url, remote, name)
+    done = jamgrafpro.clone(base_url, remote, name)
     if not done["ok"]:
         return _kahala_back("", error=done["error"])
     resp = _kahala_back(done["wiki"], ok=_kahala_done(done, "Cloned"))

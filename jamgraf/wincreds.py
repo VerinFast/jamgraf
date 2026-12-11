@@ -24,7 +24,7 @@ would be false.
 
 Persistence is deliberately ``CRED_PERSIST_LOCAL_MACHINE``, not
 ``CRED_PERSIST_ENTERPRISE``. Enterprise credentials roam with the user's profile
-to every machine they sign in to, which would hand this machine's Kahala
+to every machine they sign in to, which would hand this machine's Jamgraf Pro
 refresh token to every other one — the same "a credential must not travel"
 failure rule 11 keeps the link record out of the wiki file to avoid.
 

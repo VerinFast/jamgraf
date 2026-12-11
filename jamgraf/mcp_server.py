@@ -32,7 +32,7 @@ from fastmcp import FastMCP
 from mcp.types import Icon
 
 from . import (accesslog, bugreports, config, db, deeplink, edits, elements,
-               imagegen, kahala, rag, render, store, structure, wikis)
+               imagegen, jamgrafpro, rag, render, store, structure, wikis)
 from . import __version__ as _pkg_version
 
 WEB = config.WEB_URL
@@ -1340,7 +1340,7 @@ def generate_image(slug: str, description: str) -> dict:
     return {"wiki": wiki, **result}
 
 
-# --- Kahala (issue #58) -------------------------------------------------------
+# --- Jamgraf Pro (issue #58) -------------------------------------------------------
 #
 # Same `kahala` module the browser routes call, per rule 5 -- an agent and a
 # human get the same transfer, the same gates and the same wording.
@@ -1356,7 +1356,7 @@ def generate_image(slug: str, description: str) -> dict:
 def kahala_status() -> dict:
     """Whether this wiki is linked to a Jamgraf Pro wiki, and whether we're signed in.
 
-    Jamgraf Pro is the hosted server (formerly called Kahala, which is why the
+    Jamgraf Pro is the hosted server (formerly called Jamgraf Pro, which is why the
     tool names still say `kahala`). Touches no network. `linked` false means the
     person at the machine has not connected this wiki to a Jamgraf Pro one yet;
     `signed_in` false means push and pull will refuse until they sign in from
@@ -1365,7 +1365,7 @@ def kahala_status() -> dict:
     empty `last_pull` with `tracked` true means nothing has ever been pulled --
     so an empty wiki here says nothing about whether the remote is empty."""
     active = _require_wiki()
-    return kahala.status(active)
+    return jamgrafpro.status(active)
 
 
 @mcp.tool
@@ -1382,7 +1382,7 @@ def kahala_push(full: bool = False) -> dict:
     when the wiki isn't linked, the sign-in has expired, or Jamgraf Pro is
     unreachable -- none of which changes anything locally."""
     active = _require_wiki()
-    return kahala.push(active, full=full)
+    return jamgrafpro.push(active, full=full)
 
 
 @mcp.tool
@@ -1399,7 +1399,7 @@ def kahala_pull(full: bool = False) -> dict:
     alone. An incompatible or malformed transfer is refused whole rather than
     half-applied."""
     active = _require_wiki()
-    return kahala.pull(active, full=full)
+    return jamgrafpro.pull(active, full=full)
 @mcp.tool
 def report_bug(title: str, body: str, tool: str = "") -> dict:
     """File a bug or a limitation you hit in Jamgraf itself.

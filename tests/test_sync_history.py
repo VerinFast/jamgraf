@@ -16,8 +16,8 @@ import re
 import httpx
 import pytest
 
-from jamgraf import db, kahala, kahalaauth, store, wikis
-from tests.test_kahala_sync import (  # noqa: F401  (pytest fixtures)
+from jamgraf import db, jamgrafpro, jamgrafproauth, store, wikis
+from tests.test_jamgraf_pro_sync import (  # noqa: F401  (pytest fixtures)
     _bundle_of, _no_network_by_default, _no_real_keychain, _signed_in, http)
 
 REMOTE = ("https://kahala.example", "remote-wiki")
@@ -48,7 +48,7 @@ def _pane(monkeypatch, wiki_slug="main") -> str:
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: True)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda: True)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         out = client.get(f"/kahala?wiki={wiki_slug}")
     assert out.status_code == 200
@@ -59,8 +59,8 @@ def _pane(monkeypatch, wiki_slug="main") -> str:
 
 
 def test_a_fresh_link_is_tracked_and_never_pulled(wiki):
-    kahala.link("main", *REMOTE)
-    st = kahala.status("main")
+    jamgrafpro.link("main", *REMOTE)
+    st = jamgrafpro.status("main")
     assert st["linked"] and st["tracked"]
     assert st["linked_at"], "a new link carries no record of when it was made"
     assert st["last_pull"] == "" and st["last_push"] == ""
@@ -69,24 +69,24 @@ def test_a_fresh_link_is_tracked_and_never_pulled(wiki):
 def test_a_successful_pull_is_recorded(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
     payload = _remote_bundle()
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     http(lambda r: httpx.Response(200, content=payload))
 
-    out = kahala.pull("main")
+    out = jamgrafpro.pull("main")
     assert out["ok"], out.get("error")
-    st = kahala.status("main")
+    st = jamgrafpro.status("main")
     assert st["last_pull"], "a pull that worked left no record"
     assert st["last_push"] == "", "a pull was recorded as a push"
 
 
 def test_a_successful_push_is_recorded_as_a_push_only(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     http(lambda r: httpx.Response(200, json={"pages": 1}))
 
-    out = kahala.push("main", full=True)
+    out = jamgrafpro.push("main", full=True)
     assert out["ok"], out.get("error")
-    st = kahala.status("main")
+    st = jamgrafpro.status("main")
     assert st["last_push"]
     assert st["last_pull"] == "", \
         "a push was taken as evidence that something had been pulled"
@@ -100,12 +100,12 @@ def test_a_successful_push_is_recorded_as_a_push_only(wiki, http, monkeypatch):
 def test_a_failed_transfer_records_nothing(wiki, http, monkeypatch, failure):
     """The bug was a status that implied content had moved. A refusal must not."""
     _signed_in(monkeypatch)
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     http(failure)
 
-    assert not kahala.pull("main")["ok"]
-    assert not kahala.push("main")["ok"]
-    st = kahala.status("main")
+    assert not jamgrafpro.pull("main")["ok"]
+    assert not jamgrafpro.push("main")["ok"]
+    st = jamgrafpro.status("main")
     assert st["last_pull"] == "" and st["last_push"] == ""
 
 
@@ -114,30 +114,30 @@ def test_a_clone_counts_as_a_first_pull(wiki, http, monkeypatch):
     payload = _remote_bundle()
     http(lambda r: httpx.Response(200, content=payload))
 
-    out = kahala.clone(*REMOTE, "My Clone")
+    out = jamgrafpro.clone(*REMOTE, "My Clone")
     assert out["ok"], out.get("error")
-    st = kahala.status(out["wiki"])
+    st = jamgrafpro.status(out["wiki"])
     assert st["last_pull"], \
         "a freshly cloned wiki would read 'never pulled' beside its pages"
 
 
 def test_relinking_the_same_remote_keeps_the_history(wiki):
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     wikis.record_sync("main", "pull")
-    before = kahala.status("main")
-    kahala.link("main", *REMOTE)
-    after = kahala.status("main")
+    before = jamgrafpro.status("main")
+    jamgrafpro.link("main", *REMOTE)
+    after = jamgrafpro.status("main")
     assert after["last_pull"] == before["last_pull"]
     assert after["linked_at"] == before["linked_at"]
 
 
 def test_pointing_the_link_elsewhere_drops_the_history(wiki):
     """A pull of one remote wiki says nothing about another."""
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     wikis.record_sync("main", "pull")
     wikis.record_sync("main", "push")
-    kahala.link("main", REMOTE[0], "a-different-wiki")
-    st = kahala.status("main")
+    jamgrafpro.link("main", REMOTE[0], "a-different-wiki")
+    st = jamgrafpro.status("main")
     assert st["last_pull"] == "" and st["last_push"] == "", \
         "the new link inherited a sync that happened against another wiki"
 
@@ -149,14 +149,14 @@ def test_recording_against_an_unlinked_wiki_is_a_no_op(wiki):
 
 
 def test_only_pull_and_push_are_recordable(wiki):
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     with pytest.raises(ValueError):
         wikis.record_sync("main", "clone")
 
 
 def test_a_link_from_before_the_record_is_not_called_never_pulled(wiki):
     _make_legacy("main")
-    st = kahala.status("main")
+    st = jamgrafpro.status("main")
     assert st["linked"] and not st["tracked"]
     assert st["linked_at"] == "" and st["last_pull"] == ""
 
@@ -165,7 +165,7 @@ def test_a_link_from_before_the_record_is_not_called_never_pulled(wiki):
 
 
 def test_the_pane_says_never_pulled_outright(wiki, monkeypatch):
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     html = _pane(monkeypatch)
     assert "Never pulled." in html
     assert "Never pushed." in html
@@ -174,7 +174,7 @@ def test_the_pane_says_never_pulled_outright(wiki, monkeypatch):
 
 
 def test_the_pane_says_when_it_was_last_pulled(wiki, monkeypatch):
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     wikis.record_sync("main", "pull")
     text = " ".join(_visible(_pane(monkeypatch)).split())
     assert "Last pulled just now" in text
@@ -203,9 +203,9 @@ def test_the_pane_says_jamgraf_pro_not_kahala(wiki, monkeypatch, state):
     from fastapi.testclient import TestClient
     from jamgraf.api import app
 
-    monkeypatch.setattr(kahalaauth, "signed_in", lambda: state != "signed-out")
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda: state != "signed-out")
     if state == "linked":
-        kahala.link("main", *REMOTE)
+        jamgrafpro.link("main", *REMOTE)
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         text = _visible(client.get("/kahala?wiki=main").text)
     assert "Jamgraf Pro" in text
@@ -216,9 +216,9 @@ def test_the_pane_says_jamgraf_pro_not_kahala(wiki, monkeypatch, state):
 
 def test_refusals_name_jamgraf_pro(wiki, http, monkeypatch):
     _signed_in(monkeypatch)
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     http(lambda r: httpx.Response(403, json={"detail": "forbidden"}))
-    out = kahala.push("main")
+    out = jamgrafpro.push("main")
     assert "Jamgraf Pro" in out["error"] and "Kahala" not in out["error"]
 
 
@@ -229,39 +229,39 @@ def test_a_relink_mid_transfer_does_not_stamp_the_new_remote(wiki, http,
                                                               monkeypatch):
     """The push went to the old remote; the new one was never contacted."""
     _signed_in(monkeypatch)
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
 
     def respond(request):
-        kahala.link("main", REMOTE[0], "a-different-wiki")   # meanwhile...
+        jamgrafpro.link("main", REMOTE[0], "a-different-wiki")   # meanwhile...
         return httpx.Response(200, json={"pages": 1})
 
     http(respond)
-    out = kahala.push("main", full=True)
+    out = jamgrafpro.push("main", full=True)
     assert out["ok"], out.get("error")
-    assert kahala.status("main")["last_push"] == "", \
+    assert jamgrafpro.status("main")["last_push"] == "", \
         "a push to one wiki was recorded against another"
     assert "wasn't recorded" in out.get("note", ""), \
         "a stamp that didn't land was passed over in silence"
 
 
 def test_record_sync_refuses_a_link_other_than_the_one_used(wiki):
-    kahala.link("main", *REMOTE)
+    jamgrafpro.link("main", *REMOTE)
     assert wikis.record_sync("main", "pull", REMOTE[0], "elsewhere") is False
-    assert kahala.status("main")["last_pull"] == ""
+    assert jamgrafpro.status("main")["last_pull"] == ""
     assert wikis.record_sync("main", "pull", REMOTE[0] + "/", REMOTE[1]) is True
 
 
 def test_relinking_an_old_link_to_the_same_remote_keeps_it_untracked(wiki):
     """Re-saving must not turn "no pull on record" into a false "never"."""
     _make_legacy("main")
-    kahala.link("main", *REMOTE)
-    st = kahala.status("main")
+    jamgrafpro.link("main", *REMOTE)
+    st = jamgrafpro.status("main")
     assert not st["tracked"] and st["linked_at"] == ""
 
 
 def test_the_table_of_links_shows_pushes_too(wiki, monkeypatch):
-    kahala.link("main", *REMOTE)
-    kahala.link("beaconlight", REMOTE[0], "beaconlight")
+    jamgrafpro.link("main", *REMOTE)
+    jamgrafpro.link("beaconlight", REMOTE[0], "beaconlight")
     wikis.record_sync("beaconlight", "push")
     text = " ".join(_visible(_pane(monkeypatch)).split())
     assert "pushed just now" in text, "a push is hidden from the overview"
@@ -278,8 +278,8 @@ def test_a_transfer_is_marked_before_any_data_moves(wiki, monkeypatch):
     def pull(slug, full=False):
         seen["during"] = wikis.get_link(slug).get("pull_started")
         return {"ok": True}
-    monkeypatch.setattr(kahala, "_pull", pull)
-    kahala.pull("main")
+    monkeypatch.setattr(jamgrafpro, "_pull", pull)
+    jamgrafpro.pull("main")
     lk = wikis.get_link("main")
     assert seen["during"], "no mark was down while the data moved"
     assert lk["last_pull"] and "pull_started" not in lk
@@ -293,9 +293,9 @@ def test_a_transfer_that_failed_leaves_no_mark(wiki, monkeypatch, outcome):
         if outcome == "raised":
             raise RuntimeError("boom")
         return {"ok": False, "error": "no"}
-    monkeypatch.setattr(kahala, "_push", push)
+    monkeypatch.setattr(jamgrafpro, "_push", push)
     try:
-        kahala.push("main")
+        jamgrafpro.push("main")
     except RuntimeError:
         pass
     lk = wikis.get_link("main")
@@ -307,7 +307,7 @@ def test_a_transfer_that_never_reported_back_is_not_called_never(wiki, monkeypat
     wikis.set_link("main", *REMOTE)
     wikis.begin_sync("main", "pull", *REMOTE)
     wikis.begin_sync("main", "push", *REMOTE)
-    st = kahala.status("main")
+    st = jamgrafpro.status("main")
     assert st["pull_started"] and st["push_started"]
     html = _pane(monkeypatch)
     history = html.split('id="kahala-history"')[1].split("</p>")[0]

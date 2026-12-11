@@ -67,20 +67,22 @@ two in parity (same substance, different voice) whenever you change either.
   GitHub token in the app, and an agent reporting a failure routinely quotes the
   wiki content it was working on, which on a public tracker is a privacy leak
   rather than noise. `/reports` is owner-only for the same reason.
-- `jamgraf/kahala.py` — linking a local wiki to a **Kahala** one and moving whole
+- `jamgraf/jamgrafpro.py` — linking a local wiki to a **Jamgraf Pro** one and moving whole
   wikis over its `/api/interchange/*` wire (clone, push, pull). Holds the link
   record accessors and the wording of every refusal; no SQL, no format code —
   the bundle is the vendored interchange library's. Sits below the routes.
-  **Users know the server as Jamgraf Pro** (issue #116): every string a person
-  or an agent reads says that, while code, routes (`/kahala/*`), MCP tool names
-  (`kahala_*`), config keys and the `kahala` registry key keep the code name,
-  because they are addresses other things hold. "Kahala" in this file means the
-  code name. **Linked is not synced** (issue #101): `wikis.set_link` stamps
+  **The server is Jamgraf Pro** (issue #116), and so are this repo's file names
+  and docs. Its build-time code name survives only in **addresses other things
+  hold**, which keep their value as rule 13's old names do: routes
+  (`/kahala/*`), MCP tool names (`kahala_*`), config keys (`kahala_issuer`,
+  `kahala_client_id`), the `kahala` key in `wikis.json`, the capability id, the
+  Keychain account prefix, and good-place's `services/kahala`. Don't rename
+  those, and don't reintroduce the code name anywhere else. **Linked is not synced** (issue #101): `wikis.set_link` stamps
   `linked_at` and `wikis.record_sync` stamps `last_pull`/`last_push` only after
   a transfer reports ok, so the pane can say "never pulled" instead of letting
   an empty linked wiki read as an empty remote.
-- `jamgraf/kahalaauth.py` — the **OIDC public client** (`good-place-waikiki`,
-  auth code + PKCE S256, no secret) that signs in to Kahala. The callback lands
+- `jamgraf/jamgrafproauth.py` — the **OIDC public client** (`good-place-waikiki`,
+  auth code + PKCE S256, no secret) that signs in to Jamgraf Pro. The callback lands
   on our own loopback port, never a custom scheme.
 - `jamgraf/secretstore.py` — the OS credential store, and the **refusal to fall
   back** to a file when there isn't one. The only place a credential is written;
@@ -131,7 +133,7 @@ two in parity (same substance, different voice) whenever you change either.
 - `docs/calendar-feeds.md` — subscribed calendars: why the fetch is
   server-side, why the host allow-list is the only thing keeping that route from
   being an open proxy, and what recurrence expansion has to get right.
-- `docs/kahala-sync.md` — the Kahala round-trip: why push and pull both merge,
+- `docs/jamgraf-pro-sync.md` — the Jamgraf Pro round-trip: why push and pull both merge,
   where the refresh token lives and what the Keychain does and does not buy,
   and why a redirect is never followed.
 - `docs/doorman.md` — the optional Doorman integration and why it stays optional.
@@ -268,12 +270,12 @@ two in parity (same substance, different voice) whenever you change either.
    outside even when a caller has nested the save in a bigger transaction. The
    index is a cache; truth is not. `docs/data-safety.md` question 1 has the
    measurements, and `tests/test_data_safety.py` breaks each seam in turn.
-7. **The Kahala ⟷ Jamgraf round-trip is content-only and version-gated.** Export
+7. **The Jamgraf Pro ⟷ Jamgraf round-trip is content-only and version-gated.** Export
    (`store.export_snapshot` / `export_changelog` / `export_wiki_bundle`) and
    import (`store.import_snapshot` / `import_changelog` / `import_wiki_bundle`)
    go through the repository, using the **vendored** `wiki_interchange` encoders.
    Payloads carry content only — never invent or require
-   `tenant_id`/`wiki_id`/permissions (Kahala re-attaches those server-side); local
+   `tenant_id`/`wiki_id`/permissions (Jamgraf Pro re-attaches those server-side); local
    embeddings are regenerated on import, never shipped. An incompatible spec/Yjs
    version is **rejected**, never merged. Re-sync the vendored lib per
    `docs/vendoring.md` and keep its pin in lockstep.
@@ -386,8 +388,8 @@ two in parity (same substance, different voice) whenever you change either.
     grid claims "nothing is scheduled". `tests/test_calendar_feed.py` guards it,
     and its refusal cases must never be relaxed to make something pass.
 
-11. **The Kahala round-trip merges, holds no credential in a wiki, and never
-    follows a redirect.** `kahala.py` moves a whole-wiki bundle over Kahala's
+11. **The Jamgraf Pro round-trip merges, holds no credential in a wiki, and never
+    follows a redirect.** `jamgrafpro.py` moves a whole-wiki bundle over Jamgraf Pro's
     `/api/interchange/*` routes; the format and its version gate are the
     vendored library's (rule 7), so what this adds is a wire and a credential —
     and each has one way it goes wrong. Four things are load-bearing. **Push and
@@ -413,7 +415,7 @@ two in parity (same substance, different voice) whenever you change either.
     to whatever host the response names, so every client sets
     `follow_redirects=False` and reports the location instead. And **`/kahala` is
     owner-only** (`auth._GUEST_DENY_PREFIX`): a LAN guest who could link or clone
-    could aim this machine at a Kahala they name and push the owner's wiki to it,
+    could aim this machine at a Jamgraf Pro server they name and push the owner's wiki to it,
     which is exfiltration, not misconfiguration — the MCP surface draws the same
     line, exposing push/pull but never link, clone or sign-in. That same
     escalation is why every mutating `/kahala` POST is checked for same-origin
@@ -432,10 +434,10 @@ two in parity (same substance, different voice) whenever you change either.
     incoming Yjs update would corrupt it.
     Three smaller rules have the same shape — a value crossing into an
     interpreter, where the honest answer is to refuse rather than escape
-    creatively. **A wiki's name on Kahala is one path segment**: it is typed by
+    creatively. **A wiki's name on Jamgraf Pro is one path segment**: it is typed by
     the owner and goes into the URL a bearer token is sent to, so `/ \ ? # %`
-    and `..` are refused where they are entered (`kahala._bad_remote`) and
-    escaped again on the way out (`kahala._wiki_url`) — unescaped, `httpx`
+    and `..` are refused where they are entered (`jamgrafpro._bad_remote`) and
+    escaped again on the way out (`jamgrafpro._wiki_url`) — unescaped, `httpx`
     resolves the `..` and the request lands on another route of that host.
     **Nothing with a control character goes to `security`** (`secretstore`):
     `security -i` reads one command per line, and the refresh token is minted
@@ -448,7 +450,7 @@ two in parity (same substance, different voice) whenever you change either.
     merged", not "refused" — `store.import_wiki_bundle` reports when writing
     begins, because "refused" is a promise that nothing changed (the partial
     state itself is the accepted limit: `docs/data-safety.md` question 4).
-    `tests/test_kahala_sync.py`, `tests/test_sync_history.py` and
+    `tests/test_jamgraf_pro_sync.py`, `tests/test_sync_history.py` and
     `tests/test_secretstore.py` guard all of it;
     the redirect, credential-location, CSRF, older-peer, path-segment,
     control-character, rotation and partly-merged cases are each written to fail
@@ -482,7 +484,7 @@ two in parity (same substance, different voice) whenever you change either.
     wiki-file branch reporting "not a Jamgraf wiki file" about a perfectly valid
     bundle — is how this was broken for a whole release. A bundle lands through
     `store.import_wiki_bundle` into a newly registered wiki, the same repository
-    path Kahala's pull uses (rule 7), so its pages are versioned and re-embedded
+    path Jamgraf Pro's pull uses (rule 7), so its pages are versioned and re-embedded
     locally as they arrive; a *refused* bundle removes that empty wiki again
     rather than strand a shell in the registry, while one that failed *after* the
     first write keeps it and says "partly imported", per rule 11's distinction.
@@ -613,7 +615,7 @@ bonjour/tunnel (P5), and the desktop sync client (P6) are **later phases**. Don'
 pull them forward.
 
 Note: canonical Y.Doc persistence + the `wiki_interchange` round-trip (rules 6–7,
-`jamgraf/ydoc.py`) belong to the newer **atd-v3 / Kahala** track (issue #3391),
+`jamgraf/ydoc.py`) belong to the newer **atd-v3 / Jamgraf Pro** track (issue #3391),
 not to RFC 0001's phases. They stack on the Phase 0 chokepoint but are their own
 work: the interchange *format* and *canonical state*, not the P4/P6 transport.
 The local desktop surface is deliberately left intact (the monorepo fold is a

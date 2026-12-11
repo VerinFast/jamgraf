@@ -577,7 +577,7 @@ def _public_link() -> dict:
 
 
 def _kahala_sync() -> dict:
-    """Syncing with a Kahala server (issue #58).
+    """Syncing with a Jamgraf Pro server (issue #58).
 
     Three states, and the difference matters: **no secure store** is a property
     of the build and there is nothing to press; **not signed in** is one click
@@ -585,7 +585,7 @@ def _kahala_sync() -> dict:
     deliberately not a failure -- most wikis are local on purpose, so a wiki with
     no link is working as intended, not degraded.
     """
-    from . import kahala, kahalaauth, secretstore, wikis
+    from . import jamgrafpro, jamgrafproauth, secretstore, wikis
 
     powers = "Pushing a wiki up to Jamgraf Pro and pulling one back down."
     where = {"label": "Jamgraf Pro", "href": "/kahala"}
@@ -601,12 +601,12 @@ def _kahala_sync() -> dict:
                         link="/kahala"),
                     where=where, optional=True)
 
-    can, why = kahalaauth.can_sign_in()
+    can, why = jamgrafproauth.can_sign_in()
     if not can:
         return _cap("kahala", "Jamgraf Pro sync", powers, UNAVAILABLE, why,
                     where=where, optional=True)
 
-    if not kahalaauth.signed_in():
+    if not jamgrafproauth.signed_in():
         return _cap("kahala", "Jamgraf Pro sync", powers, DEGRADED,
                     "Not signed in to Jamgraf Pro, so push and pull will refuse.",
                     remedy=_manual(
