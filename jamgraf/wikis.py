@@ -418,6 +418,13 @@ def health(slug: str) -> dict:
     except db.WikiUnreadable as exc:
         return {"slug": slug, "ok": False, "reason": exc.reason,
                 "path": exc.path or str(db_path(slug))}
+    except Exception as exc:
+        # Locked, not damaged: not ok *right now*, and said as such, so no
+        # caller tells someone a healthy wiki can't be read.
+        if db.busy_reason(exc) is None:
+            raise
+        return {"slug": slug, "ok": False, "busy": True,
+                "reason": db.busy_reason(exc), "path": str(db_path(slug))}
     finally:
         db.current_wiki.reset(token)
 
@@ -450,6 +457,15 @@ def stats(slug: str) -> dict:
                 else:
                     broken += 1
     except Exception as exc:
+        if db.busy_reason(exc) is not None:
+            # Locked for a moment, not damaged: the recovery page still renders.
+            return {
+                "slug": slug, "busy": True, "unreadable": False,
+                "reason": db.busy_reason(exc), "path": str(db_path(slug)),
+                "articles": 0, "trashed": 0,
+                "links": 0, "links_resolved": 0, "links_broken": 0,
+                "bytes": disk_bytes(slug),
+            }
         if db.unreadable_reason(exc) is None:
             raise                       # a bug in our own code stays loud
         return {

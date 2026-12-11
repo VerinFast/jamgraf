@@ -224,6 +224,29 @@ def unreadable_reason(exc: BaseException) -> Optional[str]:
     return f"SQLite could not read the file ({exc})"
 
 
+BUSY_REASON = ("another part of the app is using this wiki's file right now; "
+               "reload in a moment")
+
+
+def busy_reason(exc: BaseException) -> Optional[str]:
+    """A plain reason if `exc` is SQLite saying the file is locked, else None.
+
+    Contention, not damage, so it is never a `WikiUnreadable`: nothing is wrong
+    with the file and the next attempt will very likely open it. The busy
+    timeout normally hides this, but SQLite refuses at once rather than wait
+    where waiting could deadlock — two connections opening a WAL file at the
+    same moment, one of them recovering it — and the pages that report on
+    every wiki (*Manage wikis* above all) must say "busy" rather than 500.
+    """
+    if _HAS_APSW and isinstance(exc, apsw.Error):
+        return BUSY_REASON if type(exc).__name__ in ("BusyError", "LockedError") else None
+    if isinstance(exc, sqlite3.OperationalError):
+        low = str(exc).lower()
+        if "database is locked" in low or "database table is locked" in low:
+            return BUSY_REASON
+    return None
+
+
 def _as_unreadable(exc: BaseException, wiki: str) -> WikiUnreadable:
     """Translate `exc` into a WikiUnreadable, or re-raise it unchanged."""
     reason = unreadable_reason(exc)

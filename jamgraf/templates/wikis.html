@@ -80,6 +80,8 @@
                   deciding anything. The damaged file is left as it is.</li>
               </ol>
             </details>
+          {% elif s.busy %}
+          <div class="muted wikistats">{{ s.reason }}.</div>
           {% else %}
           <div class="muted wikistats">
             {{ s.articles }} article{{ '' if s.articles == 1 else 's' }} ·

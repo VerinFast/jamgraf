@@ -11,7 +11,12 @@ snapshot is a complete copy of the wiki's content.
 
 Layout:  <data>/backups/<YYYY-MM-DD_HHMM>/<wiki-slug>.db
 A snapshot directory is written in full or not at all — a partial run is removed
-rather than left to look like a good backup.
+rather than left to look like a good backup. It is also built **out of sight**,
+in a hidden ``.<stamp>.partial`` folder renamed into place once every wiki has
+landed: the app reads this folder while a backup runs (the restore hint on the
+"can't be read" page, Settings), and a snapshot built in its final place was
+visible half-made — a ``.db`` for a damaged wiki that was about to be deleted,
+which is a restore pointer to nothing, and a listing that tripped over it.
 """
 from __future__ import annotations
 
@@ -54,20 +59,34 @@ def interval_hours() -> int:
         return DEFAULT_INTERVAL_HOURS
 
 
+def _snapshots() -> list:
+    """Finished snapshot folders, newest first: never a staging folder."""
+    return [d for d in sorted(_root().glob("*"), reverse=True)
+            if d.is_dir() and not d.name.startswith(".")]
+
+
 def list_backups() -> list[dict]:
-    """Newest first: {name, when, wikis, bytes}."""
+    """Newest first: {name, when, wikis, bytes}.
+
+    Read while a backup may be running, so a folder or file that goes between
+    being listed and being measured is skipped rather than raised: rotation
+    removes old snapshots, and this feeds the page that reports a damaged wiki,
+    which must not fail on its way to telling someone where their backups are.
+    """
     out = []
-    for d in sorted(_root().glob("*"), reverse=True):
-        if not d.is_dir():
+    for d in _snapshots():
+        try:
+            files = list(d.glob("*.db"))
+            size = sum(f.stat().st_size for f in files)
+        except FileNotFoundError:
             continue
-        files = list(d.glob("*.db"))
         if not files:
             continue
         out.append({
             "name": d.name,
             "when": d.name.replace("_", " "),
             "wikis": sorted(f.stem for f in files),
-            "bytes": sum(f.stat().st_size for f in files),
+            "bytes": size,
             "path": str(d),
         })
     return out
@@ -121,9 +140,11 @@ def run_backup() -> dict:
     """
     with _lock:
         stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M")
-        dest = _root() / stamp
+        final = _root() / stamp
+        dest = _root() / f".{stamp}.partial"     # out of sight until complete
         try:
-            dest.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(dest, ignore_errors=True)   # a crashed run's leftovers
+            dest.mkdir(parents=True)
             done, skipped = [], []
             for w in wikis.list_wikis():
                 slug = w["slug"]
@@ -145,6 +166,7 @@ def run_backup() -> dict:
                 shutil.rmtree(dest, ignore_errors=True)
                 return {"ok": False, "error": "no wiki databases to back up",
                         "skipped": skipped}
+            _publish(dest, final)
             _rotate()
             return {"ok": True, "name": stamp, "wikis": done, "skipped": skipped}
         except Exception as exc:
@@ -154,8 +176,32 @@ def run_backup() -> dict:
             return {"ok": False, "error": str(exc)}
 
 
+def _publish(staged, final) -> None:
+    """Move a finished snapshot into place under its timestamp.
+
+    A second run in the same minute replaces the first, as writing into the
+    same folder always did. A directory rename cannot land on a non-empty
+    target, so the old one steps aside first and is removed only after the new
+    one is in place: a failure in between leaves the previous snapshot, not
+    nothing.
+    """
+    old = None
+    if final.exists():
+        old = final.with_name(f".{final.name}.old")
+        shutil.rmtree(old, ignore_errors=True)
+        final.rename(old)
+    try:
+        staged.rename(final)
+    except Exception:
+        if old is not None:
+            old.rename(final)
+        raise
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)
+
+
 def _rotate() -> int:
-    dirs = [d for d in sorted(_root().glob("*"), reverse=True) if d.is_dir()]
+    dirs = _snapshots()
     removed = 0
     for d in dirs[keep():]:
         shutil.rmtree(d, ignore_errors=True)

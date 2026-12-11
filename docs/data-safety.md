@@ -321,6 +321,16 @@ BLOBs, so a database snapshot is a complete copy.
 * **Landing at `<data>/backups/<YYYY-MM-DD_HHMM>/<slug>.db`.**
 * Written in full or not at all — a failed run removes its directory rather than
   leaving a partial snapshot that looks like a good one.
+* **Built out of sight.** A run writes into a hidden `.<stamp>.partial` folder
+  and renames it into place once every wiki has landed; a second run in the
+  same minute replaces the first, the old one stepping aside until the new one
+  is in place. The first backup runs at startup, beside the first requests, and
+  the page that reports a damaged wiki lists backups to say where to restore
+  from — so a snapshot built in its final folder was visible half-made,
+  including a `.db` written for the damaged wiki and deleted a moment later,
+  and the listing fell over on it. `list_backups` also skips a file that goes
+  between being listed and measured, since rotation removes old snapshots
+  while it reads. `tests/test_backup_race.py` pins both.
 
 Confirmed on the developer's real install: seven snapshot directories, newest
 from the previous day, 132MB of them. The gaps between dates are real and

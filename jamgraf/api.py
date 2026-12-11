@@ -537,8 +537,11 @@ def _ctx(request: Request, **extra) -> dict:
         "theme": theme,
         "nav_pages": nav_pages,
         # None when the wiki is fine; a plain reason when it can't be opened.
-        "wiki_unreadable": None if unreadable["ok"] else unreadable["reason"],
+        "wiki_unreadable": (None if unreadable["ok"] or unreadable.get("busy")
+                            else unreadable["reason"]),
         "wiki_unreadable_path": unreadable.get("path"),
+        # Locked for a moment: said as that, never as damage.
+        "wiki_busy": unreadable["reason"] if unreadable.get("busy") else None,
         "nav_filter": nav_filter,
         "nav_sort": nav_sort,
         "current_path": request.url.path,
