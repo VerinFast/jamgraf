@@ -75,7 +75,7 @@ two in parity (same substance, different voice) whenever you change either.
   and docs. Its build-time code name survives only in **addresses other things
   hold**, which keep their value as rule 13's old names do: routes
   (`/kahala/*`), MCP tool names (`kahala_*`), config keys (`kahala_issuer`,
-  `kahala_client_id`), the `kahala` key in `wikis.json`, the capability id and
+  `kahala_issuers`, `kahala_client_id`), the `kahala` key in `wikis.json`, the capability id and
   the Keychain account prefix. Don't rename those, and don't reintroduce the
   code name anywhere else. (good-place's service was `services/kahala`; it is
   now `services/jamgraf-pro`.) **Linked is not synced** (issue #101):
@@ -435,7 +435,21 @@ two in parity (same substance, different voice) whenever you change either.
     the remote wiki is recorded only once the server says it exists. And the
     default issuer changed (`delegate.verinfast.com/kc`): a token stored under
     the old default is **moved, never written back**, and sign-out deletes under
-    both, exactly as rule 13 does for the Keychain service. And **`/kahala` is
+    both, exactly as rule 13 does for the Keychain service — and only for the
+    default realm, never feeding a token to another. **A link signs in to its
+    own server** (#95): `jamgrafpro.issuer_for` resolves configured
+    (`kahala_issuers`) → recorded on the link → advertised (RFC 9728
+    `/.well-known/oauth-protected-resource`, never on a render, a redirect is
+    "nothing", and believed only for an issuer on the server's own host or a
+    sibling under its parent domain — `jamgrafproauth.related_hosts`, never an IP
+    or loopback, with the realm's token endpoint held to the same rule, so a
+    linked server cannot aim the code or the refresh token at an internal
+    address) → the install-wide issuer, and every `jamgrafproauth` call takes
+    that issuer, so a token minted by one realm only goes to a server whose
+    link names it. `/kahala/signin` is a GET with no same-origin check, so it
+    never *asks* an address this install hasn't used — only the picker's
+    confirmed POST discovers one — or it would be a second caller-chosen fetch
+    (rule 10). And **`/kahala` is
     owner-only** (`auth._GUEST_DENY_PREFIX`): a LAN guest who could link or clone
     could aim this machine at a Jamgraf Pro server they name and push the owner's wiki to it,
     which is exfiltration, not misconfiguration — the MCP surface draws the same
@@ -479,10 +493,10 @@ two in parity (same substance, different voice) whenever you change either.
     byte (`jamgrafproworkspace`), and a link that names none is refused while the
     account is in more than one — never resolved by guessing.
     `tests/test_jamgraf_pro_sync.py`, `tests/test_jamgraf_pro_link.py`,
-    `tests/test_sync_history.py`, `tests/test_jamgraf_pro_workspace.py` and
-    `tests/test_secretstore.py` guard all of it;
-    the redirect, credential-location, CSRF, older-peer, path-segment,
-    control-character, rotation, workspace and partly-merged cases are each written to fail
+    `tests/test_sync_history.py`, `tests/test_jamgraf_pro_workspace.py`,
+    `tests/test_per_link_issuer.py` and `tests/test_secretstore.py` guard all
+    of it; the redirect, credential-location, CSRF, older-peer, path-segment,
+    control-character, rotation, workspace, per-link-realm and partly-merged cases are each written to fail
     if the guard is removed, and must not be relaxed to make something pass.
 
 12. **Every export has an import, and no exception to that is allowed to be

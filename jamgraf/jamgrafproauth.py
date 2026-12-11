@@ -96,7 +96,100 @@ _access: dict[str, dict] = {}
 
 
 def issuer() -> str:
+    """The install-wide sign-in server: what a link uses when nothing more
+    specific is known about its Jamgraf Pro (see `jamgrafpro.issuer_for`)."""
     return (appconfig.get("kahala_issuer") or DEFAULT_ISSUER).rstrip("/")
+
+
+def _iss(iss: str | None) -> str:
+    """The realm a call is about. Every public function here takes one (#95):
+    a link carries its own Jamgraf Pro, so it has to be able to carry that
+    server's sign-in too. None means the install-wide default."""
+    return (iss or issuer()).rstrip("/")
+
+
+# What each Jamgraf Pro said its sign-in server is, by base URL: {base:
+# (issuer, when)}. Memory only. A definite "nothing" is remembered briefly and a
+# definite answer for an hour, so a server that starts advertising -- or moves
+# to another realm -- is noticed without a restart. A request that never got an
+# answer (unreachable, timed out) is not remembered at all: it says nothing.
+_advertised: dict[str, tuple[str, float]] = {}
+_ADVERTISED_MISS_TTL = 300
+_ADVERTISED_HIT_TTL = 3600
+
+
+def related_hosts(host: str, to: str) -> bool:
+    """Whether ``host`` belongs with ``to``: the same host, or a sibling under
+    its parent domain (``delegate.verinfast.com`` beside ``jamgraf.verinfast.com``).
+
+    The trust rule for a sign-in server nobody configured: a Jamgraf Pro may
+    name one for itself, but only one in its own neighbourhood -- never an IP
+    address, never loopback, never somewhere else entirely. Anything else needs
+    ``kahala_issuers``, i.e. the person saying so.
+    """
+    import ipaddress
+    host, to = (host or "").lower().rstrip("."), (to or "").lower().rstrip(".")
+    if host and host == to:
+        return True           # nowhere new: the very host already trusted
+    if not host or not to or host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return False
+    except ValueError:
+        pass
+    labels = to.split(".")
+    parent = ".".join(labels[1:]) if len(labels) > 2 else to
+    return host == parent or host.endswith("." + parent)
+
+
+def advertised_issuer(base_url: str, cached_only: bool = False) -> str:
+    """The sign-in server a Jamgraf Pro names for itself, or "" if it names none.
+
+    RFC 9728 protected-resource metadata: ``/.well-known/oauth-protected-resource``
+    carries ``authorization_servers``. Jamgraf Pro serves it unauthenticated
+    (good-place #1243); a server that predates it answers a redirect to its login
+    page, which is "" here, never followed -- this request carries no token, but
+    the rule is the same everywhere in this module.
+
+    Three checks before an answer is believed: the document must describe *this*
+    deployment (RFC 9728 §3.3 -- its ``resource`` is on the address asked,
+    path included), the issuer must be https, and it must sit beside the server
+    that named it (`related_hosts`) -- a server you link may choose your sign-in
+    page, not aim this app at an internal address.
+
+    ``cached_only`` answers from what this process already learned and never
+    touches the network -- for the pane, which must agree with the sign-in a
+    moment ago without making a request on every render.
+    """
+    base = base_url.rstrip("/")
+    held = _advertised.get(base)
+    if cached_only:
+        return held[0] if held else ""
+    if held and time.time() - held[1] < (_ADVERTISED_HIT_TTL if held[0]
+                                         else _ADVERTISED_MISS_TTL):
+        return held[0]
+    try:
+        with httpx.Client(timeout=_TIMEOUT, follow_redirects=False) as client:
+            resp = client.get(f"{base}/.well-known/oauth-protected-resource")
+    except httpx.HTTPError:
+        return held[0] if held else ""     # no answer is not "nothing"
+    found = ""
+    try:
+        meta = resp.json() if resp.status_code == 200 else {}
+    except ValueError:
+        meta = {}
+    if isinstance(meta, dict):
+        resource = str(meta.get("resource") or "").rstrip("/")
+        asked = urlparse(base)
+        servers = meta.get("authorization_servers") or []
+        issuer = str(servers[0]).rstrip("/") if isinstance(servers, list) and servers else ""
+        if ((resource == base or resource.startswith(base + "/"))
+                and secure_url(issuer) and urlparse(issuer).scheme == "https"
+                and related_hosts(urlparse(issuer).hostname, asked.hostname)):
+            found = issuer
+    _advertised[base] = (found, time.time())
+    return found
 
 
 def client_id() -> str:
@@ -125,17 +218,18 @@ def secure_url(url: str) -> bool:
             and parts.hostname in ("127.0.0.1", "localhost", "::1"))
 
 
-def can_sign_in() -> tuple[bool, str]:
+def can_sign_in(iss: str | None = None) -> tuple[bool, str]:
     """Whether a sign-in is possible at all, and why not when it isn't."""
+    iss = _iss(iss)
     if not secretstore.available():
         return False, secretstore.unavailable_reason()
-    if not secure_url(issuer()):
-        return False, (f"The sign-in server address ({issuer()}) isn't https, "
+    if not secure_url(iss):
+        return False, (f"The sign-in server address ({iss}) isn't https, "
                        "so a token sent to it could be read in transit.")
     return True, ""
 
 
-def signed_in() -> bool:
+def signed_in(iss: str | None = None) -> bool:
     """Whether a refresh token is stored -- NOT whether it still works.
 
     Proving it works means spending it against the sign-in server, which is a
@@ -143,10 +237,10 @@ def signed_in() -> bool:
     finds out, and it clears the credential when the server rejects it, so the
     two only disagree until the next push or pull.
     """
-    return bool(_stored_refresh())
+    return bool(_stored_refresh(_iss(iss)))
 
 
-def sign_out() -> bool:
+def sign_out(iss: str | None = None) -> bool:
     """Forget the refresh token and any cached access token.
 
     Under the retired default issuers too, while relying on the default: a token
@@ -154,10 +248,13 @@ def sign_out() -> bool:
     sign-out that undoes itself is the bug rule 13 names for the Keychain
     service rename.
     """
-    with _move_lock:     # a move in flight must not write back what we delete
-        _access.pop(issuer(), None)
-        gone = secretstore.delete_secret(_account())
-        for acct in _retired_accounts():
+    iss = _iss(iss)
+    # A refresh in flight finishes first, so the token it saves is the one
+    # deleted here -- not one written back after we were done.
+    with _refreshing(iss), _move_lock:
+        _access.pop(iss, None)
+        gone = secretstore.delete_secret(_account(iss))
+        for acct in _retired_accounts(iss):
             gone = secretstore.delete_secret(acct) or gone
     return gone
 
@@ -165,7 +262,8 @@ def sign_out() -> bool:
 # --- the flow ----------------------------------------------------------------
 
 
-def begin(next_url: str = "/kahala", external: bool = False) -> tuple[str, str]:
+def begin(next_url: str = "/kahala", external: bool = False,
+          iss: str | None = None) -> tuple[str, str]:
     """Start a sign-in. Returns (authorize_url, state), or raises ValueError.
 
     ``external`` records that this flow will finish in a browser that is *not*
@@ -174,7 +272,8 @@ def begin(next_url: str = "/kahala", external: bool = False) -> tuple[str, str]:
     would then land in a stray tab rather than in the window the person is
     actually looking at.
     """
-    ok, why = can_sign_in()
+    iss = _iss(iss)
+    ok, why = can_sign_in(iss)
     if not ok:
         raise ValueError(why)
 
@@ -185,9 +284,13 @@ def begin(next_url: str = "/kahala", external: bool = False) -> tuple[str, str]:
 
     _sweep()
     _pending[state] = {"verifier": verifier, "born": time.time(),
-                       "next": next_url, "external": external}
+                       "next": next_url, "external": external,
+                       # The flow remembers its realm: the callback carries only
+                       # a code and a state, and the code is only good at the
+                       # server that issued it.
+                       "iss": iss}
 
-    meta = _discover()
+    meta = _discover(iss)
     query = urlencode({
         "client_id": client_id(),
         "response_type": "code",
@@ -225,8 +328,9 @@ def complete(code: str, state: str) -> dict:
         return {"ok": False, "next": flow["next"],
                 "error": "The sign-in server did not send an authorization code back."}
 
+    iss = flow.get("iss") or issuer()
     try:
-        meta = _discover()
+        meta = _discover(iss)
         data = _post_token({
             "grant_type": "authorization_code",
             "code": code,
@@ -243,17 +347,17 @@ def complete(code: str, state: str) -> dict:
         return {"ok": False, "next": flow["next"],
                 "error": "The sign-in server returned no refresh token, so there is nothing "
                          "to stay signed in with."}
-    if not secretstore.set_secret(_account(), refresh):
+    if not secretstore.set_secret(_account(iss), refresh):
         return {"ok": False, "next": flow["next"],
                 "error": f"Signed in, but the token could not be saved to "
                          f"{secretstore.store_name()} — so it was discarded "
                          f"rather than written somewhere less safe. Nothing was "
                          f"stored."}
-    _remember_access(data)
+    _remember_access(data, iss)
     return {"ok": True, "error": "", "next": flow["next"]}
 
 
-def access_token() -> str | None:
+def access_token(iss: str | None = None) -> str | None:
     """A usable access token, refreshed if needed. None when not signed in.
 
     Never raises: every caller of this is about to make a network request that
@@ -264,12 +368,26 @@ def access_token() -> str | None:
     reported state is the true one. A failure that says nothing about the
     credential -- unreachable, 5xx, timeout -- leaves it alone.
     """
-    iss = issuer()
+    iss = _iss(iss)
     held = _access.get(iss)
     if held and held["expires"] - _SKEW > time.time():
         return held["token"]
+    with _refreshing(iss):
+        return _refresh(iss)
 
-    refresh = _stored_refresh()
+
+def _refresh(iss: str) -> str | None:
+    """`access_token`'s slow path, one at a time per realm.
+
+    Keycloak rotates the refresh token on every use, so two refreshes of the
+    same stored token race: the second is turned down, and treating that as a
+    dead credential would sign out a person whose new token had just been
+    saved. Serialised, the second caller finds the first one's access token.
+    """
+    held = _access.get(iss)
+    if held and held["expires"] - _SKEW > time.time():
+        return held["token"]
+    refresh = _stored_refresh(iss)
     if not refresh:
         return None
     try:
@@ -277,7 +395,7 @@ def access_token() -> str | None:
             "grant_type": "refresh_token",
             "refresh_token": refresh,
             "client_id": client_id(),
-        }, _discover())
+        }, _discover(iss))
     except GrantRejected:
         # The stored token is dead and every later refresh will fail the same
         # way. Leaving it in the Keychain is what makes `signed_in` keep
@@ -285,7 +403,7 @@ def access_token() -> str | None:
         # signed in, with nothing on screen the person can act on, and no way
         # out except a sign-out they have no reason to press. Drop it, so the
         # pane offers the sign-in that actually fixes this.
-        sign_out()
+        sign_out(iss)
         return None
     except Exception:
         # Everything else -- a 5xx, a timeout, Jamgraf Pro unreachable, a discovery
@@ -302,26 +420,27 @@ def access_token() -> str | None:
     # Drop it and report signed out -- which is what has actually happened, and
     # is something the person can act on by signing in again.
     if data.get("refresh_token"):
-        if not secretstore.set_secret(_account(), data["refresh_token"]):
-            sign_out()
+        if not secretstore.set_secret(_account(iss), data["refresh_token"]):
+            sign_out(iss)
             return None
-    return _remember_access(data)
+    return _remember_access(data, iss)
 
 
 # --- internals ---------------------------------------------------------------
 
 
-def _retired_accounts() -> list[str]:
+def _retired_accounts(iss: str) -> list[str]:
     """Where an earlier default kept the token -- only while on the default.
 
     An install that names its issuer in `app_config.json` chose it; nothing
     about a changed default applies to it, and borrowing another realm's token
-    would be signing in as someone it never asked to be.
+    would be signing in as someone it never asked to be. The same goes for a
+    link on another realm: the retired names are aliases of *the default*.
     """
-    if appconfig.get("kahala_issuer"):
+    if appconfig.get("kahala_issuer") or iss != DEFAULT_ISSUER.rstrip("/"):
         return []
     return [f"kahala:{old}" for old in RETIRED_DEFAULT_ISSUERS
-            if old.rstrip("/") != issuer()]
+            if old.rstrip("/") != iss]
 
 
 # Held across reading a retired entry and writing it under the new account, and
@@ -329,8 +448,19 @@ def _retired_accounts() -> list[str]:
 # would be undone by the write, and the person would be signed in again.
 _move_lock = threading.Lock()
 
+# One per realm, held across a refresh and across sign-out (re-entrant: a
+# rejected refresh signs out while holding it). Always taken before
+# `_move_lock`, never after.
+_refresh_locks: dict[str, threading.RLock] = {}
+_refresh_locks_guard = threading.Lock()
 
-def _stored_refresh() -> str | None:
+
+def _refreshing(iss: str) -> threading.RLock:
+    with _refresh_locks_guard:
+        return _refresh_locks.setdefault(iss, threading.RLock())
+
+
+def _stored_refresh(iss: str) -> str | None:
     """The refresh token for the current issuer, moving a retired one across.
 
     A move whose write fails keeps the old entry and still answers with it, so
@@ -338,36 +468,36 @@ def _stored_refresh() -> str | None:
     realm turns the moved token down, `access_token` drops it exactly as it
     would any other rejected token, and the pane offers a fresh sign-in.
     """
-    held = secretstore.get_secret(_account())
-    if held or not _retired_accounts():
+    held = secretstore.get_secret(_account(iss))
+    if held or not _retired_accounts(iss):
         return held or None
     with _move_lock:
-        held = secretstore.get_secret(_account())
+        held = secretstore.get_secret(_account(iss))
         if held:
             return held
-        for acct in _retired_accounts():
+        for acct in _retired_accounts(iss):
             old = secretstore.get_secret(acct)
             if not old:
                 continue
-            if secretstore.set_secret(_account(), old):
+            if secretstore.set_secret(_account(iss), old):
                 secretstore.delete_secret(acct)
             return old
     return None
 
 
-def _account() -> str:
+def _account(iss: str | None = None) -> str:
     """Keychain account for the current realm.
 
     Keyed by issuer, not by Jamgraf Pro base URL: the realm is what mints the token,
     so two wikis on the same Jamgraf Pro share one sign-in, and signing out of one
     signs out of the identity rather than of a single link.
     """
-    return f"kahala:{issuer()}"
+    return f"kahala:{_iss(iss)}"
 
 
-def _discover() -> dict:
+def _discover(iss: str | None = None) -> dict:
     """The realm's OIDC metadata. Raises on anything that isn't usable."""
-    url = f"{issuer()}/.well-known/openid-configuration"
+    url = f"{_iss(iss)}/.well-known/openid-configuration"
     if not secure_url(url):
         raise ValueError("the sign-in server address is not https")
     with httpx.Client(timeout=_TIMEOUT, follow_redirects=False) as client:
@@ -375,9 +505,19 @@ def _discover() -> dict:
     if resp.status_code != 200:
         raise ValueError(f"the sign-in server answered {resp.status_code}")
     meta = resp.json()
+    if not isinstance(meta, dict):
+        raise ValueError("the sign-in server's metadata isn't usable")
+    home = urlparse(_iss(iss)).hostname
     for key in ("authorization_endpoint", "token_endpoint"):
-        if not secure_url(str(meta.get(key, ""))):
+        where = str(meta.get(key, ""))
+        if not secure_url(where):
             raise ValueError(f"the sign-in server's {key} is missing or not https")
+        # The code and the refresh token go to these. A realm's own metadata
+        # may not send them off to some other host -- an internal one least
+        # of all -- so they must sit with the realm that published them.
+        if not related_hosts(urlparse(where).hostname, home):
+            raise ValueError(f"the sign-in server's {key} is on another host "
+                             f"({urlparse(where).hostname}), so nothing was sent")
     return meta
 
 
@@ -410,7 +550,7 @@ def _post_token(form: dict, meta: dict) -> dict:
     return resp.json()
 
 
-def _remember_access(data: dict) -> str | None:
+def _remember_access(data: dict, iss: str | None = None) -> str | None:
     token = data.get("access_token")
     if not token:
         return None
@@ -418,7 +558,7 @@ def _remember_access(data: dict) -> str | None:
         ttl = float(data.get("expires_in") or 300)
     except (TypeError, ValueError):
         ttl = 300.0
-    _access[issuer()] = {"token": token, "expires": time.time() + ttl}
+    _access[_iss(iss)] = {"token": token, "expires": time.time() + ttl}
     return token
 
 
@@ -444,3 +584,4 @@ def forget() -> None:
     """Drop in-memory state. For tests and for sign-out."""
     _pending.clear()
     _access.clear()
+    _advertised.clear()

@@ -28,87 +28,105 @@
       <p>Signed in to <code>{{ status.issuer }}</code>. The token is kept in
         {{ status.store_name }}, never in a wiki file, so it is not included
         when you save or share a wiki.</p>
-      <p class="muted note">One sign-in per install, not per wiki: every linked
-        wiki uses this identity. If you need a Jamgraf Pro on a different
-        sign-in server, sign out and set <code>kahala_issuer</code> in
-        <code>app_config.json</code> — a proper per-link setting is
-        <a href="https://github.com/VerinFast/jamgraf/issues/95">tracked</a>.</p>
+      {% if status.issuer_is_default %}
+      <p class="muted note">This is the sign-in server Jamgraf Pro uses unless a
+        server names its own. A wiki linked to a Jamgraf Pro that uses a
+        different one signs in to that one separately, from its own page here —
+        signing out of one leaves the other alone.</p>
+      {% else %}
+      <p class="muted note">This wiki’s Jamgraf Pro uses its own sign-in server,
+        so this is a separate sign-in from the one other wikis use
+        (<code>{{ status.default_issuer }}</code>). Signing out here signs out of
+        this server only.</p>
+      {% endif %}
       <form method="post" action="/kahala/signout">
         <input type="hidden" name="wiki" value="{{ subject }}">
         <button class="btn" type="submit">Sign out</button>
       </form>
     {% else %}
       <p>You aren’t signed in to <code>{{ status.issuer }}</code> yet.</p>
-      <a class="btn primary" id="kahala-signin"
+      <a class="btn primary" id="kahala-signin" data-kahala-signin
          href="/kahala/signin?wiki={{ subject }}">Sign in to Jamgraf Pro</a>
-      <span class="muted" id="kahala-waiting" hidden>Waiting for the browser…</span>
+      <span class="muted" data-kahala-waiting hidden>Waiting for the browser…</span>
       <p class="muted note">This opens the sign-in page in your web browser —
         not inside Jamgraf — so you get your usual session, your password
         manager and whatever second factor your organisation uses. Jamgraf
         never sees your password.</p>
       <p class="muted note">Signing in doesn’t fetch anything by itself. Once
         you’re in, link a wiki below and pull it, or clone one.</p>
-
-      <script>
-      (function () {
-        var link = document.getElementById('kahala-signin');
-        var waiting = document.getElementById('kahala-waiting');
-        if (!link || !window.JAMGRAF_DESKTOP) return;   // a browser can just follow it
-
-        // In the packaged app, following the link would navigate THIS window to
-        // Keycloak — an embedded user-agent, which RFC 8252 §8.12 says a native
-        // app must not use for OAuth. Hand the URL to the system browser
-        // instead; the code still comes back to our own loopback port.
-        link.addEventListener('click', function (e) {
-          e.preventDefault();
-          fetch(link.getAttribute('href') + '&shell=desktop')
-            .then(function (r) { return r.json(); })
-            .then(function (d) {
-              if (!d.ok) { alert(d.error); return; }
-              if (window.pywebview && window.pywebview.api &&
-                  window.pywebview.api.open_url) {
-                window.pywebview.api.open_url(d.url);
-              } else {
-                window.open(d.url, '_blank');
-              }
-              link.hidden = true;
-              waiting.hidden = false;
-              poll();
-            })
-            .catch(function () { alert('Could not start the sign-in.'); });
-        });
-
-        // The sign-in finishes in another application, so this window gets no
-        // event. Ask, rather than leaving a stale "not signed in" on screen
-        // until someone thinks to reload. Gives up after five minutes so a
-        // window left open overnight is not polling all night.
-        function poll() {
-          var until = Date.now() + 5 * 60 * 1000;
-          var timer = setInterval(function () {
-            if (Date.now() > until) { clearInterval(timer); waiting.textContent =
-              'Still not signed in — reload this page once you have finished.'; return; }
-            fetch('/kahala/state?wiki={{ subject }}')
-              .then(function (r) { return r.json(); })
-              .then(function (d) { if (d.signed_in) { clearInterval(timer); resume(); } })
-              .catch(function () { /* the app may be restarting; keep asking */ });
-          }, 2000);
-        }
-
-        // Reload WITHOUT the flash parameters. `location.reload()` re-requests
-        // the current URL, which still carries the `?error=` that sent the
-        // person to the sign-in in the first place -- so the banner the sign-in
-        // just resolved comes straight back, over a pane that now correctly
-        // says they are signed in. `replace` rather than `assign` so Back does
-        // not resurrect the stale banner either.
-        function resume() {
-          var url = new URL(window.location.href);
-          url.searchParams.delete('error');
-          url.searchParams.delete('ok');
-          window.location.replace(url.toString());
-        }
-      })();
-      </script>
     {% endif %}
+
+    <script>
+    (function () {
+      // Every sign-in link in this pane -- the Account button, and the one the
+      // wiki picker adds for an address on another sign-in server (#95) --
+      // goes through here, including links added after the page loaded.
+      if (!window.JAMGRAF_DESKTOP) return;   // a browser can just follow them
+
+      // In the packaged app, following the link would navigate THIS window to
+      // Keycloak — an embedded user-agent, which RFC 8252 §8.12 says a native
+      // app must not use for OAuth. Hand the URL to the system browser
+      // instead; the code still comes back to our own loopback port.
+      document.addEventListener('click', function (e) {
+        var link = e.target.closest && e.target.closest('a[data-kahala-signin]');
+        if (!link) return;
+        e.preventDefault();
+        var href = link.getAttribute('href');
+        fetch(href + '&shell=desktop')
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (!d.ok) { alert(d.error); return; }
+            if (window.pywebview && window.pywebview.api &&
+                window.pywebview.api.open_url) {
+              window.pywebview.api.open_url(d.url);
+            } else {
+              window.open(d.url, '_blank');
+            }
+            var waiting = link.parentNode.querySelector('[data-kahala-waiting]');
+            if (!waiting) {
+              waiting = document.createElement('span');
+              waiting.className = 'muted';
+              waiting.textContent = 'Waiting for the browser…';
+              link.parentNode.insertBefore(waiting, link.nextSibling);
+            }
+            link.hidden = true;
+            waiting.hidden = false;
+            poll(href.replace('/kahala/signin', '/kahala/state'), waiting);
+          })
+          .catch(function () { alert('Could not start the sign-in.'); });
+      });
+
+      // The sign-in finishes in another application, so this window gets no
+      // event. Ask -- about the same sign-in the link started -- rather than
+      // leaving a stale "not signed in" on screen until someone thinks to
+      // reload. Gives up after five minutes so a window left open overnight is
+      // not polling all night.
+      function poll(stateUrl, waiting) {
+        var until = Date.now() + 5 * 60 * 1000;
+        var timer = setInterval(function () {
+          if (Date.now() > until) { clearInterval(timer); waiting.textContent =
+            'Still not signed in — reload this page once you have finished.'; return; }
+          fetch(stateUrl)
+            .then(function (r) { return r.json(); })
+            .then(function (d) { if (d.signed_in) { clearInterval(timer); resume(); } })
+            .catch(function () { /* the app may be restarting; keep asking */ });
+        }, 2000);
+      }
+
+      // Reload WITHOUT the flash parameters. `location.reload()` re-requests
+      // the current URL, which still carries the `?error=` that sent the
+      // person to the sign-in in the first place -- so the banner the sign-in
+      // just resolved comes straight back, over a pane that now correctly
+      // says they are signed in. `replace` rather than `assign` so Back does
+      // not resurrect the stale banner either.
+      function resume() {
+        var url = new URL(window.location.href);
+        url.searchParams.delete('error');
+        url.searchParams.delete('ok');
+        window.location.replace(url.toString());
+      }
+    })();
+    </script>
   </section>
 
   {# --- this wiki's link ---------------------------------------------- #}
@@ -288,9 +306,11 @@
   {# --- clone --------------------------------------------------------- #}
   <section class="settings" id="kahala-clone">
     <h2>Clone a wiki from Jamgraf Pro</h2>
-    {% if status.signed_in %}
+    {# Not gated on *this* wiki's sign-in: the address being cloned may use
+       another realm, and the picker is what offers that one's sign-in. #}
+    {% if status.secure_store and status.can_sign_in %}
     <div id="kahala-remote" data-base="{{ status.base_url or suggest.base_url }}"
-         data-workspace="{{ status.workspace }}">
+         data-workspace="{{ status.workspace }}" data-wiki="{{ subject }}">
       <p class="muted" id="kahala-remote-state">Looking up the wikis you can
         see on <code>{{ status.base_url or suggest.base_url }}</code>…</p>
       <table class="modeltable" id="kahala-remote-table" hidden><tbody></tbody></table>
@@ -311,14 +331,14 @@
       <label>Call it <span class="muted">(optional)</span>
         <input type="text" name="name" placeholder="same name"></label>
       <button class="btn primary" type="submit"
-              {{ 'disabled' if not status.signed_in }}>Clone</button>
+              {{ 'disabled' if not (status.secure_store and status.can_sign_in) }}>Clone</button>
     </form>
     <p class="muted note">A clone always creates a <em>new</em> local wiki, so it
       can never write over one you already have.</p>
     <datalist id="kahala-remote-list"></datalist>
   </section>
 
-  {% if status.signed_in %}
+  {% if status.secure_store and status.can_sign_in %}
   <script>
   // The remote-wiki picker (#117). Asked for with a POST: the address is the
   // person's, our bearer token goes with it, and only POSTs under /kahala get
@@ -409,6 +429,17 @@
             b.className = 'btn'; b.type = 'button';
             b.addEventListener('click', function () { load(base, true); });
             state.appendChild(b);
+            return;
+          }
+          if (!d.ok && d.signed_out) {
+            // This address uses a sign-in server the account above may not
+            // be (#95): offer that one, for this address, by name.
+            state.textContent = d.error + ' ';
+            var si = el('a', 'Sign in to ' + d.issuer);
+            si.className = 'btn'; si.setAttribute('data-kahala-signin', '');
+            si.href = '/kahala/signin?wiki=' + encodeURIComponent(box.getAttribute('data-wiki') || '') +
+                      '&base=' + encodeURIComponent(base);
+            state.appendChild(si);
             return;
           }
           if (!d.ok) { state.textContent = d.error; return; }

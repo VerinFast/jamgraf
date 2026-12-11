@@ -86,6 +86,95 @@ def default_base_url() -> str:
     return canonical_base(appconfig.get("kahala_base_url") or DEFAULT_BASE_URL)
 
 
+# --- which sign-in a Jamgraf Pro needs (#95) -----------------------------------
+#
+# A link names its own Jamgraf Pro, so it has to be able to name that server's
+# sign-in too -- otherwise "choose where to upload" comes with "but only as the
+# one identity this install has". The Keychain account was always keyed by
+# issuer (`jamgrafproauth._account`), so several sign-ins already coexist; what was
+# missing is a way to say which one a request needs. Precedence, most specific
+# first: what the person configured for that address, what a link to it
+# recorded, what the server advertises, then the install-wide default -- which
+# is exactly what every link used before, so nothing that worked stops working.
+
+
+def configured_issuers() -> dict:
+    """``kahala_issuers`` from app_config.json: {Jamgraf Pro address: issuer}."""
+    raw = appconfig.get("kahala_issuers")
+    if not isinstance(raw, dict):
+        return {}
+    return {canonical_base(str(k)): str(v).rstrip("/")
+            for k, v in raw.items() if k and v}
+
+
+def issuer_for(base_url: str, lk: dict | None = None,
+               discover: bool = False) -> str:
+    """The sign-in server a request to ``base_url`` needs a token from.
+
+    ``discover`` lets this ask the server (`jamgrafproauth.advertised_issuer`); it
+    is set only on paths that are about to go to the network anyway, so the
+    pane can call this freely.
+    """
+    return _resolve_issuer(base_url, lk, discover)[0]
+
+
+def _resolve_issuer(base_url: str, lk: dict | None = None,
+                    discover: bool = False) -> tuple[str, str]:
+    """`issuer_for`, plus where the answer came from: ``configured``,
+    ``link``, ``advertised`` or ``default``."""
+    base = canonical_base(base_url)
+    mine = configured_issuers().get(base)
+    if mine:
+        return mine, "configured"
+    links = [lk] if lk else []
+    links += [wikis.get_link(w["slug"]) for w in wikis.list_wikis()]
+    for other in links:
+        if (other and other.get("issuer")
+                and canonical_base(other.get("base_url", "")) == base):
+            return other["issuer"].rstrip("/"), "link"
+    if base:
+        found = jamgrafproauth.advertised_issuer(base, cached_only=not discover)
+        if found:
+            return found, "advertised"
+    return jamgrafproauth.issuer(), "default"
+
+
+def signin_issuer(slug: str, base_url: str = "") -> str:
+    """Which sign-in the pane's button starts: for the address being linked
+    when one is given, else for this wiki's link (or the address its link form
+    suggests). Raises ValueError for an address no token may be sent to.
+
+    Reached by GET, which the same-origin check doesn't cover, so any web page
+    can make this run with a ``base`` of its choosing. Only an address this
+    install already uses may be *asked*; anything else answers from what the
+    picker already learned -- its POST is same-origin, and only runs once the
+    person has confirmed the host by name. Otherwise this would be a second
+    route fetching a caller-chosen address (rule 10).
+    """
+    lk = _canonical(wikis.get_link(slug)) if wikis.exists(slug) else None
+    base = canonical_base(base_url) if base_url else (
+        (lk or {}).get("base_url") or suggested_link(slug)["base_url"])
+    if not _sendable(base):
+        raise ValueError(f"{base} isn't an https address, so there is no "
+                         "sign-in to start for it.")
+    return issuer_for(base, lk, discover=known_base(base))
+
+
+def _recordable(resolved: tuple[str, str]) -> str:
+    """What a new link should remember of the issuer it was made with.
+
+    The very issuer the operation used -- never a second lookup, which could
+    answer differently and leave the link naming a realm it was not made
+    with. Only one that came from the server or from another link, though:
+    the configured and the install-wide ones are read live, so recording them
+    would pin a link to a value that may later be changed on purpose. One
+    learned from another link *is* recorded, or unlinking that wiki would
+    quietly move this one to the default realm.
+    """
+    iss, source = resolved
+    return iss if source in ("link", "advertised") else ""
+
+
 def canonical_base(base_url: str) -> str:
     """``base_url`` trimmed, with a retired host swapped for its successor.
 
@@ -175,8 +264,10 @@ def link(slug: str, base_url: str, remote: str, create: bool = False,
     if wrong:
         return _err(wrong)
     before = wikis.get_link(slug)       # a slower link must not undo a newer one
+    resolved = _resolve_issuer(base_url, discover=True)
+    iss = resolved[0]
     workspace, wrong = jamgrafproworkspace.choose(
-        workspace, jamgrafproworkspace.from_token(jamgrafproauth.access_token()))
+        workspace, jamgrafproworkspace.from_token(jamgrafproauth.access_token(iss)))
     if wrong:
         return _err(wrong)
     old = _canonical(before) or {}
@@ -188,11 +279,13 @@ def link(slug: str, base_url: str, remote: str, create: bool = False,
         workspace = old["workspace"]
     made: dict = {}
     if create:
-        made = _ensure_remote(base_url, remote, wikis.name_of(slug), workspace)
+        made = _ensure_remote(base_url, remote, wikis.name_of(slug), workspace,
+                              iss=iss)
         if not made["ok"]:
             return made
         remote = made["remote"]
-    if not wikis.set_link(slug, base_url, remote, workspace, expect=before):
+    if not wikis.set_link(slug, base_url, remote, workspace, expect=before,
+                          issuer=_recordable(resolved)):
         # The local wiki went away, or another link was saved for it, while the
         # server was answering. Say what is true: the wiki may now exist there,
         # and this request's link was not recorded over the newer state.
@@ -238,8 +331,12 @@ def suggested_link(slug: str) -> dict:
 
 def status(slug: str) -> dict:
     """Everything the UI and the MCP tool need, without touching the network."""
-    can, why = jamgrafproauth.can_sign_in()
     lk = _canonical(wikis.get_link(slug)) or {}
+    # The sign-in this wiki needs: its link's server, or -- not linked yet --
+    # the server its link form will suggest. Never discovered here: this runs
+    # on every render, and must not touch the network.
+    iss = issuer_for(lk.get("base_url") or suggested_link(slug)["base_url"], lk)
+    can, why = jamgrafproauth.can_sign_in(iss)
     return {
         "wiki": slug,
         "linked": bool(lk),
@@ -264,7 +361,7 @@ def status(slug: str) -> dict:
         # it was written down. Either way not "never".
         "pull_started": lk.get("pull_started") or "",
         "push_started": lk.get("push_started") or "",
-        "signed_in": jamgrafproauth.signed_in() if can else False,
+        "signed_in": jamgrafproauth.signed_in(iss) if can else False,
         "can_sign_in": can,
         "reason": why,
         "secure_store": secretstore.available(),
@@ -275,7 +372,12 @@ def status(slug: str) -> dict:
         # WHICH Jamgraf Pro the sign-in is for. "Signed in." on its own is a claim
         # the reader cannot check, and there is more than one Jamgraf Pro — so name
         # the realm, and let the pane say that one sign-in covers the install.
-        "issuer": jamgrafproauth.issuer(),
+        "issuer": iss,
+        # Whether that is the install-wide sign-in, or one this link's server
+        # needs of its own -- the pane says which, since signing out of one
+        # leaves the other alone.
+        "issuer_is_default": iss == jamgrafproauth.issuer(),
+        "default_issuer": jamgrafproauth.issuer(),
         # The server's own Wikis page. Jamgraf can create a wiki there now
         # (`create_remote`, #114), but a server older than that route can't be
         # asked to, and this is where the person does it by hand instead.
@@ -299,7 +401,8 @@ def create_remote(slug: str) -> dict:
     if not lk:
         return _err("This wiki isn't linked to a Jamgraf Pro wiki yet.")
     return _ensure_remote(lk["base_url"], lk["remote"], wikis.name_of(slug),
-                          lk.get("workspace", ""))
+                          lk.get("workspace", ""),
+                          iss=issuer_for(lk["base_url"], lk))
 
 
 def _sendable(base_url: str) -> bool:
@@ -367,9 +470,10 @@ def remote_wikis(base_url: str, confirmed: bool = False,
                 "error": (f"{base_url} isn't a Jamgraf Pro this app has used "
                           "before. Listing its wikis sends your sign-in "
                           "token there.")}
-    token = jamgrafproauth.access_token()
+    iss = issuer_for(base_url, discover=True)
+    token = jamgrafproauth.access_token(iss)
     if not token:
-        return _err(_signed_out())
+        return {**_err(_signed_out(iss)), "signed_out": True, "issuer": iss}
     mine = jamgrafproworkspace.from_token(token)
     workspace = (workspace or "").strip()
     if workspace:
@@ -424,10 +528,11 @@ def remote_wikis(base_url: str, confirmed: bool = False,
 
 
 def _ensure_remote(base_url: str, remote: str, name: str = "",
-                   workspace: str = "") -> dict:
-    token = jamgrafproauth.access_token()
+                   workspace: str = "", iss: str | None = None) -> dict:
+    iss = iss or issuer_for(base_url)
+    token = jamgrafproauth.access_token(iss)
     if not token:
-        return _err(_signed_out())
+        return _err(_signed_out(iss))
     lk = {"base_url": base_url, "remote": remote, "workspace": workspace}
     wrong = _confirm_workspace(lk, token)
     if wrong:
@@ -647,9 +752,11 @@ def clone(base_url: str, remote: str, name: str = "",
     wrong = _bad_remote(remote)
     if wrong:
         return _err(wrong)
-    token = jamgrafproauth.access_token()
+    resolved = _resolve_issuer(base_url, discover=True)
+    iss = resolved[0]
+    token = jamgrafproauth.access_token(iss)
     if not token:
-        return _err(_signed_out())
+        return _err(_signed_out(iss))
     workspace, wrong = jamgrafproworkspace.choose(
         workspace, jamgrafproworkspace.from_token(token))
     if wrong:
@@ -666,7 +773,8 @@ def clone(base_url: str, remote: str, name: str = "",
         # as "it worked and the wiki is empty". Take it back out instead.
         wikis.delete_wiki(local)
         return out
-    wikis.set_link(local, base_url, remote, workspace)
+    wikis.set_link(local, base_url, remote, workspace,
+                   issuer=_recordable(resolved))
     out["wiki"] = local
     # A clone IS a first pull, so say so: otherwise a freshly cloned wiki would
     # read "never pulled" beside the pages that pull just brought.
@@ -901,9 +1009,12 @@ def _ready(slug: str) -> dict:
     lk = _canonical(wikis.get_link(slug))
     if not lk:
         return _err("This wiki isn't linked to a Jamgraf Pro wiki yet.")
-    token = jamgrafproauth.access_token()
+    # This link's own sign-in (#95): a token minted by another server's realm
+    # is never sent here, and this one is never sent anywhere else.
+    iss = issuer_for(lk["base_url"], lk)
+    token = jamgrafproauth.access_token(iss)
     if not token:
-        return _err(_signed_out())
+        return _err(_signed_out(iss))
     wrong = _confirm_workspace(lk, token)
     if wrong:
         return _err(wrong)
@@ -941,10 +1052,15 @@ def _confirm_workspace(lk: dict, token: str) -> str:
         wanted, str(_json(resp).get("tenant") or ""), base_url)
 
 
-def _signed_out() -> str:
-    can, why = jamgrafproauth.can_sign_in()
+def _signed_out(iss: str | None = None) -> str:
+    can, why = jamgrafproauth.can_sign_in(iss)
     if not can:
         return why
+    if iss and iss.rstrip("/") != jamgrafproauth.issuer():
+        # Name it: "you aren't signed in" reads as wrong to someone who is --
+        # to a different server than the one this address uses.
+        return (f"You aren't signed in to {iss}, the sign-in server this "
+                "Jamgraf Pro uses, or that sign-in has expired.")
     return "You aren't signed in to Jamgraf Pro, or the sign-in has expired."
 
 

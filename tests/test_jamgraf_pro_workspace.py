@@ -38,7 +38,7 @@ def _jwt(groups) -> str:
 
 def _as(monkeypatch, *workspaces, extra=()):
     groups = [f"/tenants/{w}/all" for w in workspaces] + list(extra)
-    monkeypatch.setattr(jamgrafproauth, "access_token", lambda: _jwt(groups))
+    monkeypatch.setattr(jamgrafproauth, "access_token", lambda *a, **k: _jwt(groups))
 
 
 def _server(tenant_for, sent, *, wikis_status=200):
@@ -217,7 +217,7 @@ def test_one_workspace_costs_no_extra_request(wiki, http, monkeypatch):
 
 def test_an_unreadable_token_leaves_it_to_the_server_as_before(wiki, http,
                                                                monkeypatch):
-    monkeypatch.setattr(jamgrafproauth, "access_token", lambda: "opaque-token")
+    monkeypatch.setattr(jamgrafproauth, "access_token", lambda *a, **k: "opaque-token")
     _linked("")
     sent = []
     http(_server(lambda h: "acme", sent))
@@ -314,7 +314,7 @@ def test_an_unreadable_token_still_confirms_a_recorded_workspace(wiki, http,
                                                                  monkeypatch):
     """No groups to compare locally, so ask the server -- its fallback is
     otherwise invisible."""
-    monkeypatch.setattr(jamgrafproauth, "access_token", lambda: "opaque-token")
+    monkeypatch.setattr(jamgrafproauth, "access_token", lambda *a, **k: "opaque-token")
     _linked("beta")
     sent = []
     http(_server(lambda h: "acme", sent))
@@ -329,7 +329,7 @@ def test_an_unreadable_token_still_confirms_a_recorded_workspace(wiki, http,
 
 
 def test_relinking_without_a_choice_keeps_the_known_workspace(wiki, monkeypatch):
-    monkeypatch.setattr(jamgrafproauth, "access_token", lambda: "opaque-token")
+    monkeypatch.setattr(jamgrafproauth, "access_token", lambda *a, **k: "opaque-token")
     wikis.set_link("main", BASE, "notes", "beta")
     assert jamgrafpro.link("main", BASE, "notes")["ok"]
     assert wikis.get_link("main")["workspace"] == "beta"
@@ -408,7 +408,7 @@ def _client():
 
 
 def test_the_pane_names_the_workspace_and_offers_the_choice(wiki, monkeypatch):
-    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda: True)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: True)
     wikis.set_link("main", BASE, "notes", "beta")
     with _client() as c:
         html = c.get("/kahala?wiki=main").text
@@ -419,7 +419,7 @@ def test_the_pane_names_the_workspace_and_offers_the_choice(wiki, monkeypatch):
 
 
 def test_an_old_link_offers_to_record_its_workspace(wiki, monkeypatch):
-    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda: True)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: True)
     wikis.set_link("main", BASE, "notes")
     with _client() as c:
         html = c.get("/kahala?wiki=main").text
@@ -459,6 +459,7 @@ function El(tag, props) {
   e.appendChild = c => (e.children.push(c), c);
   e.addEventListener = (k, f) => { e.listeners[k] = f; };
   e.getAttribute = k => e.attrs[k];
+  e.setAttribute = (k, v) => { e.attrs[k] = String(v); };
   return e;
 }
 const tbody = El('tbody');
@@ -494,6 +495,8 @@ function snap(tag) {
     options: selects[0].children.map(o => [o.value, o.selected]),
     required: selects[0].required,
     labels_hidden: labels.map(l => l.hidden),
+    signin_links: byId['kahala-remote-state'].children
+      .filter(c => 'data-kahala-signin' in c.attrs).map(c => [c.textContent, c.href]),
     clone_workspaces: tbody.children.map(tr => (tr.children[1].children[0].children || [])
       .filter(i => i.name === 'workspace').map(i => i.value)[0]),
   };
@@ -511,10 +514,10 @@ function snap(tag) {
 """
 
 
-def _run_picker(monkeypatch, link_workspace):
+def _run_picker(monkeypatch, link_workspace, answers=None):
     if not shutil.which("node"):
         pytest.skip("node isn't installed")
-    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda: True)
+    monkeypatch.setattr(jamgrafproauth, "signed_in", lambda *a, **k: True)
     wikis.set_link("main", BASE, "notes", link_workspace)
     with _client() as c:
         html = c.get("/kahala?wiki=main").text
@@ -522,10 +525,12 @@ def _run_picker(monkeypatch, link_workspace):
                 if "/kahala/remote-wikis" in m]
     listed = {"ok": True, "base_url": BASE, "workspaces": ["acme", "beta"],
               "wikis": [{"slug": "notes", "name": "Notes", "linked_to": ""}]}
-    answers = {"": {**listed, "tenant": "acme"}, "acme": {**listed, "tenant": "acme"},
-               "beta": {**listed, "tenant": "beta"}}
+    answers = answers or {
+        "": {**listed, "tenant": "acme"}, "acme": {**listed, "tenant": "acme"},
+        "beta": {**listed, "tenant": "beta"}}
     js = (_FAKE_DOM.replace("INIT_ATTRS", json.dumps(
-              {"data-base": BASE, "data-workspace": link_workspace}))
+              {"data-base": BASE, "data-workspace": link_workspace,
+               "data-wiki": "main"}))
           .replace("ANSWERS", json.dumps(answers)).replace("SCRIPT", script))
     done = subprocess.run(["node", "-e", js], capture_output=True, text=True,
                           timeout=30)
