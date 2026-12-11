@@ -89,6 +89,7 @@ jobs:
           tests/test_markdown_roundtrip.py
           tests/test_export_import_parity.py
           tests/test_mcp_tools.py
+          tests/test_mcp_relay.py
           tests/test_store.py
           tests/test_api.py
           tests/test_cross_wiki_isolation.py

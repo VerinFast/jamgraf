@@ -86,6 +86,37 @@ child *crashes* is ended with an error saying so. A stream that goes quiet looks
 exactly like one with nothing to say, and ending it is what tells Claude to
 listen again.
 
+## Why not serve MCP from the app (issue #93)
+
+Issue #93 proposed the other shape: mount the MCP tools inside the running app,
+reach them over a unix socket (a named pipe on Windows), and make the command
+Claude runs a thin shim in front of that. The relay solves the same problem —
+an agent stranded on old code — without what that design costs:
+
+- **MCP keeps working with the app closed.** The child opens the wiki files
+  itself, as the server always has. Behind a socket, a closed app means a dead
+  MCP surface unless the shim learns to launch it, which is per-platform work
+  (`open -a`, `ShellExecute`, a desktop entry) with no launchd to lean on.
+- **There is no channel to secure.** A socket is not owner-only by default
+  (uvicorn binds `--uds` at `0o666`), and a named pipe's default security
+  descriptor is looser still. stdio between Claude and a process it spawned is
+  private already, and the relay adds nothing that listens.
+- **Windows gets the same design, not a sibling.** CPython has no `AF_UNIX` on
+  Windows and asyncio has no unix server there, so #93 needed two channel
+  implementations. The relay is stdio and a child process on every platform.
+  It reads and writes the raw byte streams (`sys.stdin.buffer`), so Windows'
+  text-mode `\n` → `\r\n` translation never touches a frame, and it restarts
+  by starting a new child — never by `execv`, which does not replace the process
+  on Windows. `tests/test_mcp_relay.py` runs in the Windows CI job to hold that.
+- **MCP work stays out of the app's event loop.** A blocking tool can't stall
+  the window, because it isn't in the window's process.
+
+What #93 would have bought that this does not: one process for the window and
+the agent. The two are still separate, but both run the installed code, so they
+differ only in the seconds between an install and the next request. And a
+mismatched `JAMGRAF_DATA` (README) is still possible, because the child has a
+data directory of its own.
+
 ## What it does not paper over
 
 - **The active wiki.** A new child has none. Carrying it across would mean the
