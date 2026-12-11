@@ -33,6 +33,31 @@ RELAY_LINE = re.compile(r"jamgraf mcp relay: started the server \(pid (\d+)\)")
 
 
 def alive(pid: int) -> bool:
+    """Whether process `pid` is still running.
+
+    `os.kill(pid, 0)` is the POSIX probe and means something else on Windows,
+    where signal 0 is CTRL_C_EVENT and the call fails with WinError 87 — so
+    there it asks the process's exit code instead.
+    """
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE,
+                                           ctypes.POINTER(wintypes.DWORD))
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = k32.OpenProcess(0x1000, False, pid)   # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5        # access denied: it exists
+        try:
+            code = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259                   # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True

@@ -756,7 +756,10 @@ def test_the_build_smoke_check_passes_a_server_behind_the_relay():
 def test_the_build_smoke_check_fails_a_server_serving_directly():
     """A bundle whose MCP mode skipped the relay would ship the very gap the
     relay closes, and pass every other check. The smoke test must refuse it."""
-    r = _smoke("/usr/bin/env", "JAMGRAF_MCP_CHILD=1",
-               sys.executable, "-m", "jamgraf.mcp_server")
+    # Set the variable inside the server's own interpreter: `/usr/bin/env`
+    # would do it in one line, and does not exist on Windows.
+    r = _smoke(sys.executable, "-c",
+               "import os, runpy; os.environ['JAMGRAF_MCP_CHILD'] = '1'; "
+               "runpy.run_module('jamgraf.mcp_server', run_name='__main__')")
     assert r.returncode == 1
     assert "not behind the relay" in r.stderr
